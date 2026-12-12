@@ -9,6 +9,7 @@ import {
   Receipt,
   Plus,
   Trash2,
+  Copy,
   Check,
   RotateCcw,
   ShoppingBag,
@@ -37,6 +38,10 @@ export function NestedArrayFormExample() {
       customerName: "",
       notes: "",
       items: [schema],
+    },
+    normalize: {
+      "items.*.price": Number,
+      "items.*.quantity": Number,
     },
     computed: {
       // Automatically calculate invoice totals dynamically in real-time!
@@ -71,9 +76,9 @@ export function NestedArrayFormExample() {
 
   return (
     <Form use={form}>
-      <div className="relative overflow-hidden bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md rounded-2xl p-6 shadow-xl dark:shadow-2xl transition-all duration-300 hover:border-indigo-500/30 dark:hover:border-indigo-500/30 flex flex-col justify-between h-[450px]">
+      <div className="relative overflow-hidden bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md rounded-2xl p-6 shadow-xl dark:shadow-2xl transition-all duration-300 hover:border-indigo-500/30 dark:hover:border-indigo-500/30 flex flex-col justify-between h-112.5">
         {/* Decorative Top Gradient Line */}
-        <div className="absolute top-0 left-0 right-0 h-[2px] bg-linear-to-r from-purple-500 via-pink-500 to-indigo-500" />
+        <div className="absolute top-0 left-0 right-0 h-0.5 bg-linear-to-r from-purple-500 via-pink-500 to-indigo-500" />
 
         {/* Card Header */}
         <div>
@@ -123,10 +128,10 @@ export function NestedArrayFormExample() {
                 <span>ITEM ({form.values.items.length})</span>
                 <span>SUBTOTAL</span>
               </div>
-              <div className="max-h-[60px] overflow-y-auto space-y-1 pr-1 text-[11px]">
+              <div className="max-h-15 overflow-y-auto space-y-1 pr-1 text-[11px]">
                 {form.values.items.map((item: any, i: number) => (
                   <div key={i} className="flex justify-between">
-                    <span className="truncate max-w-[150px]">
+                    <span className="truncate max-w-37.5">
                       {item.title || "Untitled Item"} (x{item.quantity})
                     </span>
                     <span>
@@ -186,7 +191,10 @@ export function NestedArrayFormExample() {
               <div className="space-y-1.5">
                 <div className="flex justify-between items-center">
                   <Label className="text-[11px] font-semibold">
-                    Line Items
+                    Line Items{" "}
+                    <span className="text-slate-400 font-normal">
+                      ({items.count()})
+                    </span>
                   </Label>
                   <button
                     type="button"
@@ -199,7 +207,7 @@ export function NestedArrayFormExample() {
                 </div>
 
                 {/* Styled Scrollable list to keep layout tightly within cards */}
-                <div className="max-h-[110px] overflow-y-auto space-y-2 pr-1 border border-slate-200 dark:border-slate-800/40 rounded-lg p-1.5 bg-slate-50 dark:bg-slate-950/20">
+                <div className="max-h-27.5 overflow-y-auto space-y-2 pr-1 border border-slate-200 dark:border-slate-800/40 rounded-lg p-1.5 bg-slate-50 dark:bg-slate-950/20">
                   {items.value.map((_, index) => (
                     <div
                       key={items.keys[index]}
@@ -219,7 +227,7 @@ export function NestedArrayFormExample() {
                           )}
                         />
                       </div>
-                      <div className="w-[65px]">
+                      <div className="w-16.25">
                         <form.Field
                           name={`items.${index}.price`}
                           transform={Number}
@@ -236,7 +244,7 @@ export function NestedArrayFormExample() {
                           )}
                         />
                       </div>
-                      <div className="w-[45px]">
+                      <div className="w-11.25">
                         <form.Field
                           name={`items.${index}.quantity`}
                           hideError={true}
@@ -251,18 +259,28 @@ export function NestedArrayFormExample() {
                           )}
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (items.length > 1) {
-                            items.remove(index);
-                          }
-                        }}
-                        disabled={items.length <= 1}
-                        className="text-slate-400 dark:text-slate-500 hover:text-red-500 disabled:opacity-30 disabled:hover:text-slate-400 transition-all duration-200"
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => items.duplicate(index)}
+                          className="text-slate-400 dark:text-slate-500 hover:text-purple-500 transition-all duration-200"
+                          aria-label="Duplicate item"
+                        >
+                          <Copy size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (items.length > 1) {
+                              items.remove(index);
+                            }
+                          }}
+                          disabled={items.length <= 1}
+                          className="text-slate-400 dark:text-slate-500 hover:text-red-500 disabled:opacity-30 disabled:hover:text-slate-400 transition-all duration-200"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

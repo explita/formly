@@ -28,9 +28,10 @@ When initializing a form, you can configure it by passing the following options:
 | `id`               | `string`                                                   | `undefined`       | Unique identifier to bind this form to the global registry.                             |
 | `persistKey`       | `string`                                                   | `undefined`       | Storage key to backup/restore form drafts (falls back to `id`).                         |
 | `autoFocusOnError` | `boolean`                                                  | `true`            | Programmatically shifts focus to the first invalid input element on submission failure. |
-| `savedFormFirst`   | `boolean`                                                  | `true`            | Prioritizes local storage draft restoration over `defaultValues`.                       |
+| `draftFirst`       | `boolean`                                                  | `false`           | Restores a stored draft over `defaultValues` when `true` (replaces `savedFormFirst`).   |
 | `preventUnload`    | `boolean`                                                  | `false`           | Blocks page refreshes, tab closures, and navigation when the form is dirty.             |
-| `normalize`        | `Record<string, (value: any, prev: any) => any>`           | `undefined`       | Input normalizers that sanitize values in real-time as users type.                      |
+| `preload`          | `PreloadConfig`                                            | `undefined`       | Async loader that hydrates initial values on mount and whenever `deps` change.          |
+| `normalize`        | `Record<string, (value: any, prev: any) => any>`           | `undefined`       | Path-keyed normalizers (exact or wildcard such as `items.*.price`) that sanitize values as they are written. |
 | `asyncValidate`    | `Record<string, AsyncValidatorConfig>`                     | `undefined`       | Debounced async validators (e.g., database checks).                                     |
 | `cascade`          | `Record<string, CascadeConfig>`                            | `undefined`       | Cascading select dynamic option loaders.                                                |
 | `steps`            | `string[][]`                                               | `undefined`       | Array of path groups representing pages in a wizard form.                               |
@@ -55,7 +56,8 @@ The object returned by `useForm` exposes getters, methods, and components to int
 | `channel`          | `EventBus`                     | The internal high-performance pub-sub event bus channel.                      |
 | `meta`             | `Record<string, any>`          | Form metadata store for attaching custom context variables.                   |
 | `steps`            | `WizardController`             | Controller managing multi-step wizard state (current, next, prev, total).     |
-| `busy`             | `boolean`                      | Flag indicating if the form is busy (submitting or validating).               |
+| `preload`          | `PreloadState`                 | Async preload state: `isLoading`, `isError`, `error`, and `reload()`.         |
+| `busy`             | `boolean`                      | Flag indicating if the form is busy (submitting, validating, or preloading).  |
 
 ### Methods
 
@@ -73,7 +75,7 @@ The object returned by `useForm` exposes getters, methods, and components to int
 | `reset(opts?)`                | `(opts?: { ignoreDefaults?: boolean }) => void`                          | Resets the form back to its initial default values (or clears values if `ignoreDefaults: true`) and clears errors. |
 | `handleSubmit(onValid)`       | `(onValid: (values: T, ctx: HandlerContext<T>, raw: FormData) => void) => FormEventHandler` | Wraps form submit events, running schema validation before execution.                         |
 | `field(path)`                 | `(path: string) => FieldController`                                      | Returns helper methods (`get`, `set`, `validate`, `reset`) for a single field.                |
-| `array(path)`                 | `(path: string) => ArrayController`                                      | Returns array helpers (`push`, `pop`, `remove`, `move`, `update`) for lists.                  |
+| `array(path)`                 | `(path: string) => ArrayController`                                      | Returns array helpers (`push`, `insert`, `remove`, `duplicate`, `toggle`, `at`, `count`, …) for lists. |
 | `group(path)`                 | `(path: string) => GroupController`                                      | Returns nested form group validation and update helpers.                                      |
 | `isDirty(path?)`              | `(path?: string) => boolean`                                             | Checks if a specific path or the entire form has been modified compared to defaults.          |
 | `isTouched(path?)`            | `(path?: string) => boolean`                                             | Checks if a specific path or the entire form has been focused/touched.                        |

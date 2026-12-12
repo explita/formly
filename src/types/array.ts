@@ -1,5 +1,5 @@
 import { Path } from "./path.js";
-import { Compute, Computed, SetValues } from "./utils.js";
+import { Compute, ComputedField, SetValues } from "./utils.js";
 
 export type ArrayItem<
   T,
@@ -47,21 +47,32 @@ export type ArrayHelpers<T> = {
    */
   length: number;
   /**
-   * Sets the array of values for the specified path.
-   * @param arr The array of values to set for the specified path.
+   * Returns the total number of items in the array, or the number of items matching the predicate.
+   * @param fn Optional testing function to count matching items.
+   * @returns The number of items (or matching items).
    */
-  //   set: (arr: ArrayItem<T, P>[]) => void;
+  count: (fn?: (item: T, index: number) => boolean) => number;
   /**
-   * Updates the item at the specified index.
-   * @param index The index of the item to update.
-   * @param item The new value for the item.
+   * Returns whether the array for the specified path is empty.
    */
-  updateAt: (index: number, item: T) => ArrayHelpers<T>;
+  isEmpty: boolean;
+  /**
+   * Replaces all items in the array for the specified path with a new array or updater result.
+   * @param next The new array or updater receiving the previous array.
+   */
+  set: (next: T[] | ((prev: T[]) => T[])) => ArrayHelpers<T>;
+  /**
+   * Updates the item at the specified index using a value or updater function.
+   * @param index The index of the item to update.
+   * @param item The new value or updater receiving the previous item.
+   */
+  updateAt: (index: number, item: T | ((prev: T) => T)) => ArrayHelpers<T>;
   /**
    * Replaces all items in the array for the specified path with the new array.
-   * @param newArray The new array of values to set for the specified path.
+   * @deprecated Use {@link ArrayHelpers.set} instead.
+   * @param newArray The new array of values or updater receiving the previous array.
    */
-  replaceAll: (newArray: T[]) => ArrayHelpers<T>;
+  replaceAll: (newArray: T[] | ((prev: T[]) => T[])) => ArrayHelpers<T>;
   /**
    * Replaces the first item in the array that satisfies the provided testing function.
    * @param fn The testing function to apply to each item in the array.
@@ -124,7 +135,7 @@ export type ArrayHelpers<T> = {
    * Removes the item at the specified index from the array for the specified path and updates the form values.
    * @param index The index of the item to remove.
    */
-  remove: (index: number | number[]) => void;
+  remove: (index: number | number[]) => ArrayHelpers<T>;
   /**
    * Removes all items from the array for the specified path and updates the form values.
    */
@@ -132,7 +143,19 @@ export type ArrayHelpers<T> = {
   /**
    * Removes all items from the array for the specified path and updates the form values.
    */
-  clear: () => void;
+  clear: () => ArrayHelpers<T>;
+  /**
+   * Toggles an item in the array: removes it if already present, or appends it if absent.
+   * @param item The item to toggle.
+   * @param match Optional comparator used to determine whether an existing item matches `item`.
+   */
+  toggle: (item: T, match?: (a: T, b: T) => boolean) => ArrayHelpers<T>;
+  /**
+   * Clones the item at `index` and inserts it at `atIndex` (defaults to `index + 1`) with a fresh key.
+   * @param index The index of the item to duplicate.
+   * @param atIndex Optional target insertion index.
+   */
+  duplicate: (index: number, atIndex?: number) => ArrayHelpers<T>;
   /**
    * Maps the array for the specified path and updates the form values.
    * @param fn The callback function to apply to each item in the array.
@@ -143,6 +166,21 @@ export type ArrayHelpers<T> = {
    * @param fn The testing function to apply to each item in the array.
    */
   filter: (fn: (item: T, index: number) => boolean) => ArrayHelpers<T>;
+  /**
+   * Returns the item at the specified index (supports negative indices), or `undefined` if out of bounds.
+   * @param index Zero-based index (negative counts from the end).
+   */
+  at: (index: number) => T | undefined;
+  /**
+   * Returns the first item in the array that satisfies the provided testing function, or `undefined`.
+   * @param fn The testing function to apply to each item in the array.
+   */
+  find: (fn: (item: T, index: number) => boolean) => T | undefined;
+  /**
+   * Checks whether the array contains an exact matching value or an item matching the predicate.
+   * @param itemOrFn A value (compared with SameValueZero) or predicate function.
+   */
+  has: (itemOrFn: T | ((item: T, index: number) => boolean)) => boolean;
   /**
    * Finds the index of the first item in the array for the specified path that satisfies the provided testing function.
    * @param fn The testing function to apply to each item in the array.
@@ -195,7 +233,7 @@ export type ArrayHelperProps<T> = {
   path: Path<T>;
   formValues: T;
   setValues: SetValues<T>;
-  computed?: Computed<T>;
+  computed?: Record<string, ComputedField<T>>;
   compute: Compute<T>;
   getCurrentArrayValue: () => T[];
   getKeys: () => string[];

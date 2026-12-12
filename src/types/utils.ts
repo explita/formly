@@ -4,7 +4,7 @@ import { ArrayHelpers, ArrayItem, HandlerArrayHelpers } from "./array.js";
 import { GroupHelpers } from "./group.js";
 import { FieldHelpers } from "./field.js";
 import { createFormBus } from "../lib/pub-sub.js";
-import { ReactElement, JSX } from "react";
+import { ReactElement, ReactNode, JSX } from "react";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -14,29 +14,259 @@ export type Prettify<T> = {
   [K in keyof T]: T[K];
 } & {};
 
+export type ResolveFormDefault<TDefault, TPreload> = [unknown] extends [
+  TDefault,
+]
+  ? [unknown] extends [TPreload]
+    ? Record<string, any>
+    : Exclude<NonNullable<TPreload>, void>
+  : [unknown] extends [TPreload]
+    ? TDefault
+    : Prettify<
+        Omit<Exclude<NonNullable<TPreload>, void>, keyof TDefault> & TDefault
+      >;
+
+export type PreloadConfig<T> = {
+  /**
+   * Async loader returning default/initial values.
+   */
+  fn: () => MaybePromise<T | null | undefined | void>;
+  /**
+   * Dependency array controlling when `fn` re-runs (defaults to mount-only `[]`).
+   */
+  deps?: readonly unknown[];
+  /**
+   * Whether preloading is enabled (defaults to `true`).
+   */
+  enabled?: boolean;
+  /**
+   * Called when `fn` resolves with an object payload.
+   */
+  onSuccess?: (data: Exclude<NonNullable<T>, void>) => void;
+  /**
+   * Called when `fn` throws or rejects.
+   */
+  onError?: (error: unknown) => void;
+};
+
+export type PreloadState = {
+  /**
+   * Indicates whether the initial or manual preload request is currently in flight.
+   */
+  isLoading: boolean;
+  /**
+   * Indicates whether the latest preload attempt failed.
+   */
+  isError: boolean;
+  /**
+   * Error thrown by the latest preload attempt, if any.
+   */
+  error: unknown;
+  /**
+   * Re-runs `preload.fn()` and hydrates untouched fields with the new defaults.
+   */
+  reload: () => Promise<void>;
+};
+
 export type FormOptions<
   TSchema extends z.ZodObject | undefined = undefined,
   DefaultValues = TSchema extends undefined
-    ? Record<string, any>
+    ? unknown
     : Partial<z.infer<TSchema>>,
   TComputed extends Record<string, any> = {},
   TAsyncValidation extends Record<string, any> = {},
   TCascade extends Record<string, any> = {},
   TSteps extends
-    | Array<Array<Path<SchemaType<TSchema, DefaultValues>>>>
+    | Array<
+        Array<
+          Path<SchemaType<TSchema, ResolveFormDefault<DefaultValues, TPreload>>>
+        >
+      >
     | undefined = undefined,
+  TNormalize extends Record<string, any> = {},
+  TPreload = unknown,
 > = FormOptionsInternal<
   TSchema,
   DefaultValues,
   TComputed,
   TAsyncValidation,
   TCascade,
-  TSteps
+  TSteps,
+  TNormalize,
+  TPreload
 >;
 
 export type SchemaType<TSchema, TValues> =
   TSchema extends ZodObject<any> ? z.infer<TSchema> : TValues;
 
+type DepthPrev = [never, 0, 1, 2, 3, 4, 5];
+
+type NormalizeReturn<V> = V extends (...args: any[]) => infer R ? R : V;
+
+type ChildNormKeys<TNormalize, Prefix extends string> = {
+  [K in keyof TNormalize as K extends `${Prefix}${infer Rest}`
+    ? Rest
+    : never]: TNormalize[K];
+};
+
+type NormHeadSegment<S extends string> = S extends `${infer Head}.${string}`
+  ? Head
+  : S;
+
+type HasNormWildcardNested<TNormalize, Key extends string> = Extract<
+  keyof TNormalize,
+  `${Key}.*.${string}` | `${Key}.${number}.${string}`
+>;
+
+type HasNormArrayKey<TNormalize, Key extends string> = Extract<
+  keyof TNormalize,
+  `${Key}.*` | `${Key}.*.${string}` | `${Key}.${number}` | `${Key}.${number}.${string}`
+>;
+
+type NormalizeToShape<TNormalize, D extends number = 5> = D extends 0
+  ? any
+  : Prettify<{
+      [K in NormHeadSegment<Extract<keyof TNormalize, string>>]: [
+        HasNormArrayKey<TNormalize, K>,
+      ] extends [never]
+        ? [Extract<keyof TNormalize, `${K}.${string}`>] extends [never]
+          ? K extends keyof TNormalize
+            ? NormalizeReturn<TNormalize[K]>
+            : never
+          : NormalizeToShape<ChildNormKeys<TNormalize, `${K}.`>, DepthPrev[D]>
+        : [HasNormWildcardNested<TNormalize, K>] extends [never]
+          ? `${K}.*` extends keyof TNormalize
+            ? Array<NormalizeReturn<TNormalize[`${K}.*`]>>
+            : Array<
+                NormalizeReturn<
+                  TNormalize[Extract<keyof TNormalize, `${K}.${number}`>]
+                >
+              >
+          : Array<
+              NormalizeToShape<
+                ChildNormKeys<
+                  TNormalize,
+                  `${K}.*.` | `${K}.${number}.`
+                >,
+                DepthPrev[D]
+              >
+            >;
+    }>;
+
+type KnownKeys<T> = {
+  [K in keyof T as string extends K
+    ? never
+    : number extends K
+      ? never
+      : K]: T[K];
+};
+
+type ResolveArrayItem<
+  Item,
+  TNormalize,
+  ArrPath extends string,
+  D extends number,
+> = `${ArrPath}.*` extends keyof TNormalize
+  ? NormalizeReturn<TNormalize[`${ArrPath}.*`]>
+  : Extract<keyof TNormalize, `${ArrPath}.${number}`> extends infer NumKey
+    ? [NumKey] extends [never]
+      ? NonNullable<Item> extends Date | RegExp | Blob | File | ((...args: any[]) => any)
+        ? Item
+        : NonNullable<Item> extends object
+          ?
+              | InferNormalizedObject<
+                  NonNullable<Item>,
+                  TNormalize,
+                  `${ArrPath}.*.` | `${ArrPath}.${number}.`,
+                  DepthPrev[D]
+                >
+              | Extract<Item, undefined | null>
+          : Item
+      : NormalizeReturn<TNormalize[Extract<NumKey, keyof TNormalize>]>
+    : Item;
+
+type MatchedNormKey<
+  K,
+  TNormalize,
+  Prefix extends string,
+> = Extract<`${Prefix}${Extract<K, string>}`, keyof TNormalize>;
+
+type DirectMatchedNormKeys<TValues, TNormalize, Prefix extends string> = {
+  [K in keyof TValues as [MatchedNormKey<K, TNormalize, Prefix>] extends [never]
+    ? never
+    : K]-?: NormalizeReturn<
+    TNormalize[Extract<MatchedNormKey<K, TNormalize, Prefix>, keyof TNormalize>]
+  >;
+};
+
+type UnmatchedNormKeys<
+  TValues,
+  TNormalize,
+  Prefix extends string,
+  D extends number,
+> = {
+  [K in keyof TValues as [MatchedNormKey<K, TNormalize, Prefix>] extends [never]
+    ? K
+    : never]: NonNullable<TValues[K]> extends readonly (infer Item)[]
+    ? TValues[K] extends readonly any[]
+      ? Array<
+          ResolveArrayItem<
+            Item,
+            TNormalize,
+            `${Prefix}${Extract<K, string>}`,
+            D
+          >
+        >
+      :
+          | Array<
+              ResolveArrayItem<
+                Item,
+                TNormalize,
+                `${Prefix}${Extract<K, string>}`,
+                D
+              >
+            >
+          | Extract<TValues[K], undefined | null>
+    : NonNullable<TValues[K]> extends
+          | Date
+          | RegExp
+          | Blob
+          | File
+          | ((...args: any[]) => any)
+      ? TValues[K]
+      : NonNullable<TValues[K]> extends object
+        ?
+            | InferNormalizedObject<
+                NonNullable<TValues[K]>,
+                TNormalize,
+                `${Prefix}${Extract<K, string>}.`,
+                DepthPrev[D]
+              >
+            | Extract<TValues[K], undefined | null>
+        : TValues[K];
+};
+
+type InferNormalizedObject<
+  TValues,
+  TNormalize,
+  Prefix extends string = "",
+  D extends number = 5,
+> = D extends 0
+  ? TValues
+  : Prettify<
+      DirectMatchedNormKeys<TValues, TNormalize, Prefix> &
+        UnmatchedNormKeys<TValues, TNormalize, Prefix, D>
+    >;
+
+export type InferNormalized<TValues, TNormalize> = string extends keyof TValues
+  ? Prettify<
+      InferNormalizedObject<KnownKeys<TValues>, TNormalize> &
+        NormalizeToShape<
+          Omit<TNormalize, Extract<keyof KnownKeys<TValues>, string>>
+        > &
+        Record<string, any>
+    >
+  : InferNormalizedObject<TValues, TNormalize>;
 export type InferComputed<T> = T;
 export type InputValue = string | undefined;
 
@@ -115,10 +345,10 @@ export type FieldContextType = {
   hasError: boolean;
 };
 
-export type HandlerContext<T> = {
+export type HandlerContext<T, TInput = T> = {
   setErrors: SetErrors<T>;
   mapErrors: MapErrors;
-  setValues: SetValues<T>;
+  setValues: SetValues<T, TInput>;
   reset: ResetFn;
   focus: (name: Path<T>) => void;
   array: <P extends Path<T>>(path: P) => HandlerArrayHelpers<ArrayItem<T, P>>;
@@ -151,6 +381,7 @@ export type FormInstance<
   TAsyncValidation extends Record<string, any> = {},
   TCascade extends Record<string, any> = {},
   TSteps extends Array<Array<Path<T>>> | undefined = undefined,
+  TInput = T,
 > = {
   /**
    * The unique identifier of this form instance.
@@ -175,9 +406,13 @@ export type FormInstance<
     ? Record<string, boolean>
     : Record<keyof TAsyncValidation, boolean>;
   /**
-   * Indicates whether the form is busy (submitting or validating).
+   * Indicates whether the form is busy (submitting, validating, or preloading).
    */
   busy: boolean;
+  /**
+   * State and controls for async `preload` defaults.
+   */
+  preload: PreloadState;
   /**
    * Mapping of cascading options and loading states resolved for each field path.
    */
@@ -220,18 +455,23 @@ export type FormInstance<
   /**
    * Updates the value of a specific form field. If the form is in uncontrolled mode
    * or the field name is not provided, the function exits without making changes.
+   * Accepts either normalized (`T`) or raw schema/default (`TInput`) values.
    *
    * @param name - The name of the form field to update.
    * @param value - The new value to set for the specified form field.
    */
-  setValue: <P extends Path<T>>(name: P, value: PathValue<T, P>) => void;
+  setValue: <P extends Path<T> | Path<TInput>>(
+    name: P,
+    value: PathValue<T, P> | PathValue<TInput, P>,
+  ) => void;
   /**
    * Merges the provided values into the current form values. This function does not
    * update values in uncontrolled mode.
+   * Accepts either normalized (`T`) or raw schema/default (`TInput`) values.
    *
    * @param values - An object containing key-value pairs to update the form with.
    */
-  setValues: (values: Partial<T>, options?: { overwrite?: boolean }) => void;
+  setValues: SetValues<T, TInput>;
   /**
    * Retrieves the value of a single form field.
    */
@@ -277,7 +517,7 @@ export type FormInstance<
   handleSubmit: (
     onValid: (
       data: T,
-      ctx: HandlerContext<T>,
+      ctx: HandlerContext<T, TInput>,
       raw: FormData,
     ) => MaybePromise<void>,
   ) => (event: React.FormEvent<HTMLFormElement>) => MaybePromise<void>;
@@ -304,7 +544,9 @@ export type FormInstance<
    * @param name - The name of the form field to access.
    * @returns An object containing field helper functions.
    */
-  field: <P extends Path<T>>(name: P) => FieldHelpers<PathValue<T, P>>;
+  field: <P extends Path<T> | Path<TInput>>(
+    name: P,
+  ) => FieldHelpers<PathValue<T, P>, PathValue<TInput, P>>;
   /**
    * A utility function to access and modify array fields in the form.
    *
@@ -389,6 +631,32 @@ export type FormInstance<
     };
   };
   Field: <P extends Path<T>>(props: FieldProps<T, P>) => JSX.Element;
+  /**
+   * Form-bound reactive subscription component that carries full form typing
+   * (values, async validations, cascades, and steps) without prop-drilling generics.
+   */
+  Spy: {
+    <P extends Path<T>>(props: {
+      watch: readonly P[];
+      render: (
+        selected: { [K in P]: PathValue<T, K> },
+        form: FormInstance<T, TAsyncValidation, TCascade, TSteps, TInput>,
+      ) => ReactNode;
+    }): JSX.Element;
+    <P extends Path<T>>(props: {
+      watch: P;
+      render: (
+        selected: PathValue<T, P>,
+        form: FormInstance<T, TAsyncValidation, TCascade, TSteps, TInput>,
+      ) => ReactNode;
+    }): JSX.Element;
+    (props: {
+      render: (
+        selected: T,
+        form: FormInstance<T, TAsyncValidation, TCascade, TSteps, TInput>,
+      ) => ReactNode;
+    }): JSX.Element;
+  };
   channel: ReturnType<typeof createFormBus<T>>["channel"];
   meta: FormMeta;
 
@@ -431,8 +699,54 @@ export type FormInstance<
     : undefined;
 };
 
-export type SetValues<T> = (
-  values: Partial<T>,
+type WritableStruct<T, TInput, D extends number> =
+  NonNullable<T> extends readonly (infer A)[]
+    ? NonNullable<TInput> extends readonly (infer B)[]
+      ?
+          | Array<WritableLeaf<A, B, DepthPrev[D]>>
+          | Extract<T | TInput, undefined | null>
+      : T | TInput
+    : NonNullable<T> extends
+          | Date
+          | RegExp
+          | Blob
+          | File
+          | ((...args: any[]) => any)
+      ? T | TInput
+      : NonNullable<T> extends object
+        ? NonNullable<TInput> extends object
+          ?
+              | MergeWritableValues<
+                  NonNullable<T>,
+                  NonNullable<TInput>,
+                  DepthPrev[D]
+                >
+              | Extract<T | TInput, undefined | null>
+          : T | TInput
+        : T | TInput;
+
+type WritableLeaf<T, TInput, D extends number = 5> = D extends 0
+  ? T | TInput
+  : [T] extends [TInput]
+    ? [TInput] extends [T]
+      ? T
+      : WritableStruct<T, TInput, D>
+    : WritableStruct<T, TInput, D>;
+
+type MergeWritableValues<T, TInput, D extends number = 5> = string extends keyof TInput
+  ? Partial<T> | Partial<TInput>
+  : Prettify<{
+      [K in keyof T | keyof TInput]?: K extends keyof T
+        ? K extends keyof TInput
+          ? WritableLeaf<T[K], TInput[K], D>
+          : T[K]
+        : K extends keyof TInput
+          ? TInput[K]
+          : never;
+    }>;
+
+export type SetValues<T, TInput = T> = (
+  values: Partial<T> | Partial<TInput> | MergeWritableValues<T, TInput>,
   options?: { overwrite?: boolean },
 ) => void;
 
@@ -440,14 +754,33 @@ export type SetErrors<T> = (
   errors?: Partial<Record<Path<T>, string>> | z.ZodError["issues"],
 ) => void;
 
+type NormalizeOption<TBase, TNormalize> = Partial<{
+  [P in Path<TBase>]: (
+    value: PathValue<TBase, P>,
+    previousValue: PathValue<TBase, P> | undefined,
+  ) => any;
+}> & {
+  [P in keyof TNormalize]: P extends Path<TBase>
+    ? (
+        value: PathValue<TBase, P>,
+        previousValue: PathValue<TBase, P> | undefined,
+      ) => TNormalize[P]
+    : (value: any, previousValue: any) => TNormalize[P];
+};
+
 export type FormOptionsInternal<
   TSchema extends ZodObject<any> | undefined,
   TValues,
   TComputed extends Record<string, any> = {},
   TAsyncValidation extends Record<string, any> = {},
   TCascade extends Record<string, any> = {},
-  TSteps extends Array<Array<Path<SchemaType<TSchema, TValues>>>> | undefined =
-    undefined,
+  TSteps extends
+    | Array<
+        Array<Path<SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>>>
+      >
+    | undefined = undefined,
+  TNormalize extends Record<string, any> = {},
+  TPreload = unknown,
 > = {
   /**
    * The schema to use for validation.
@@ -458,9 +791,20 @@ export type FormOptionsInternal<
    */
   defaultValues?: TValues;
   /**
+   * Async loader configuration to hydrate default values on mount or when `deps` change.
+   */
+  preload?: PreloadConfig<
+    TSchema extends ZodObject<any> ? Partial<z.infer<TSchema>> : TPreload
+  >;
+  /**
    * The errors of the form.
    */
-  errors?: Partial<Record<Path<SchemaType<TSchema, TValues>>, string>>;
+  errors?: Partial<
+    Record<
+      Path<SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>>,
+      string
+    >
+  >;
   /**
    * The error parser to use for parsing errors.
    */
@@ -469,7 +813,13 @@ export type FormOptionsInternal<
    * The check function to use for checking the form.
    */
   check?: CheckFn<
-    Prettify<SchemaType<TSchema, TValues> & InferComputed<TComputed>>
+    InferNormalized<
+      Prettify<
+        SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+          InferComputed<NoInfer<TComputed>>
+      >,
+      NoInfer<TNormalize>
+    >
   >;
   /**
    * The computed fields of the form.
@@ -477,13 +827,13 @@ export type FormOptionsInternal<
   computed?: {
     [K in keyof TComputed]: {
       deps?: (
-        | Path<SchemaType<TSchema, TValues>>
+        | Path<SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>>
         | (string & {})
         | number
         | boolean
       )[];
       fn: (
-        values: SchemaType<TSchema, TValues>,
+        values: SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>,
         index: number,
       ) => MaybePromise<TComputed[K]>;
     };
@@ -492,19 +842,47 @@ export type FormOptionsInternal<
    * The submit handler of the form.
    */
   onSubmit?: (
-    values: Prettify<SchemaType<TSchema, TValues> & InferComputed<TComputed>>,
+    values: InferNormalized<
+      Prettify<
+        SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+          InferComputed<NoInfer<TComputed>>
+      >,
+      NoInfer<TNormalize>
+    >,
     ctx: HandlerContext<
-      Prettify<SchemaType<TSchema, TValues> & InferComputed<TComputed>>
+      InferNormalized<
+        Prettify<
+          SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+            InferComputed<NoInfer<TComputed>>
+        >,
+        NoInfer<TNormalize>
+      >,
+      Prettify<
+        SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+          InferComputed<NoInfer<TComputed>>
+      >
     >,
     raw: FormData,
   ) => void;
   /**
-   * Called when the form is ready/mounted.
+   * Called when the form is ready/mounted (or after initial `preload` completes).
    */
   onReady?: (
-    values: Prettify<SchemaType<TSchema, TValues> & InferComputed<TComputed>>,
+    values: InferNormalized<
+      Prettify<
+        SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+          InferComputed<NoInfer<TComputed>>
+      >,
+      NoInfer<TNormalize>
+    >,
     ctx: ReadyContext<
-      Prettify<SchemaType<TSchema, TValues> & InferComputed<TComputed>>
+      InferNormalized<
+        Prettify<
+          SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>> &
+            InferComputed<NoInfer<TComputed>>
+        >,
+        NoInfer<TNormalize>
+      >
     >,
   ) => void;
   /**
@@ -524,9 +902,8 @@ export type FormOptionsInternal<
    */
   id?: string;
   /**
-   * The key used to persist the form state.
+   * The key used to persist the form state to localStorage.
    * If provided, the form state will be persisted to localStorage and restored on mount.
-   * If id is provided, it will be used as the key.
    */
   persistKey?: string;
   /**
@@ -535,9 +912,10 @@ export type FormOptionsInternal<
   autoFocusOnError?: boolean;
   autoClearError?: boolean;
   /**
-   * Whether to use the saved form state first.
+   * Whether to prioritize saved draft values over defaultValues on mount.
+   * Defaults to `false`. When false, explicit defaultValues take precedence.
    */
-  savedFormFirst?: boolean;
+  draftFirst?: boolean;
   /**
    * Whether to prevent page unload (reloads, tab close, navigation) if the form is dirty.
    */
@@ -545,17 +923,17 @@ export type FormOptionsInternal<
   /**
    * Declarative normalizers to intercept and format/sanitize input values as they are typed.
    */
-  normalize?: Partial<{
-    [P in Path<SchemaType<TSchema, TValues>>]: (
-      value: PathValue<SchemaType<TSchema, TValues>, P>,
-      previousValue: PathValue<SchemaType<TSchema, TValues>, P> | undefined,
-    ) => PathValue<SchemaType<TSchema, TValues>, P>;
-  }>;
+  normalize?: NormalizeOption<
+    SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>,
+    TNormalize
+  >;
   /**
    * Race-condition safe debounced async validation (e.g. unique username checks, remote coupon codes).
    */
   asyncValidate?: {
-    [P in keyof TAsyncValidation]: P extends Path<SchemaType<TSchema, TValues>>
+    [P in keyof TAsyncValidation]: P extends Path<
+      SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>
+    >
       ? {
           /**
            * The debounce time in milliseconds.
@@ -566,8 +944,14 @@ export type FormOptionsInternal<
            * The async validation function.
            */
           fn: (
-            value: PathValue<SchemaType<TSchema, TValues>, P>,
-            formValues: SchemaType<TSchema, TValues>,
+            value: PathValue<
+              SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>,
+              P
+            >,
+            formValues: SchemaType<
+              TSchema,
+              ResolveFormDefault<TValues, TPreload>
+            >,
           ) => Promise<string | undefined | null>;
         }
       : never;
@@ -578,7 +962,7 @@ export type FormOptionsInternal<
    */
   cascade?: {
     [K in keyof TCascade]: CascadeField<
-      SchemaType<TSchema, TValues>,
+      SchemaType<TSchema, ResolveFormDefault<TValues, TPreload>>,
       TCascade[K]
     >;
   };
@@ -607,6 +991,8 @@ export type Compute<T> = <P extends Path<T>>(
     | (Path<T> | (string & {}) | any)[]
     | ((values: T, index: number) => MaybePromise<any>),
   maybeFn?: (values: T, index: number) => MaybePromise<any>,
+  index?: number,
+  opts?: { silent?: boolean },
 ) => void;
 
 export type ComputedField<T, R = unknown> = {
@@ -649,23 +1035,25 @@ export type ConditionalConfig<T> = {
 export type UseFormInitializationProps = {
   defaultValues: Record<string, any>;
   persistKey?: string;
-  savedFormFirst?: boolean;
+  draftFirst?: boolean;
   generatePlaceholders: Record<string, any>;
   computed?: Record<
     string,
     {
-      deps?: string[];
-      fn: (values: any, index?: number) => MaybePromise<any>;
+      deps?: any[];
+      fn: (values: any, index: number) => MaybePromise<any>;
     }
   >;
 
-  compute: (
-    key: string,
-    deps: string[],
-    fn: (values: any, index?: number) => MaybePromise<any>,
-    index?: number,
+  /**
+   * Registers (or refreshes) every configured computed field against the
+   * provided flat values. Returns `true` when at least one synchronous computed
+   * value changed.
+   */
+  registerComputed: (
+    currentValues: Record<string, any>,
     opts?: { silent?: boolean },
-  ) => void;
+  ) => boolean;
 
   draftListeners: React.RefObject<{
     restore?: (values: any) => void;
@@ -680,5 +1068,11 @@ export type UseFormInitializationProps = {
   ) => void;
 
   initialValuesRef?: React.RefObject<any>;
+  dirtyFieldsRef?: React.RefObject<Record<string, boolean>>;
   createHandlerContext: (values: Record<string, any>) => any;
+  hasPreload?: boolean;
+  preloadGeneration?: number;
+  isPreloading?: boolean;
+  getCurrentFlatValues?: () => Record<string, any>;
+  triggerRerender?: () => void;
 };

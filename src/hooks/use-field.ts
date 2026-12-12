@@ -67,8 +67,8 @@ export function useField<
       const val = (e as any)?.target ? (e as any).target.value : e;
       form.field(name as any).set(val as any);
 
-      setFieldValue(val as any);
-      setIsDirty(true);
+      setFieldValue(form.getValue(name));
+      setIsDirty(form.isDirty(name));
     },
     [name],
   );

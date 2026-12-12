@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Zap, Shield, Cpu, RefreshCw, Layers, Sliders } from "lucide-react";
+import { Zap, Shield, Cpu, RefreshCw, Layers, Sliders, CloudDownload } from "lucide-react";
 
 const FEATURES_LIST = [
   {
@@ -31,8 +31,14 @@ const FEATURES_LIST = [
   {
     icon: <RefreshCw className="text-blue-600 dark:text-blue-400" size={24} />,
     title: "Draft State Persistence",
-    description: "Backup unsaved forms instantly to local storage. Enable preventUnload prompts to block users from accidentally refreshing or losing data.",
+    description: "Backup unsaved forms instantly to local storage. Persist only dirty fields, choose whether drafts or defaults win, and block accidental unloads with preventUnload.",
     color: "from-blue-500/10 to-indigo-500/10 dark:from-blue-500/5 dark:to-indigo-500/5 border-blue-100 dark:border-blue-500/10"
+  },
+  {
+    icon: <CloudDownload className="text-teal-600 dark:text-teal-400" size={24} />,
+    title: "Async Preloaded Defaults",
+    description: "Hydrate a form from an API as it mounts. Track isLoading and isError, retry with reload(), and re-run the loader when dependencies change without clobbering edits.",
+    color: "from-teal-500/10 to-emerald-500/10 dark:from-teal-500/5 dark:to-emerald-500/5 border-teal-100 dark:border-teal-500/10"
   },
   {
     icon: <Sliders className="text-amber-600 dark:text-amber-400" size={24} />,

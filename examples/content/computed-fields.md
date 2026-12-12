@@ -95,6 +95,29 @@ export default function ProductInvoice() {
 
 ---
 
+## Computed Fields for Array Items
+
+Wildcard keys compute one value per array element. The second `fn` argument is the item index, and registrations are created for existing rows and reconciled automatically as items are pushed or removed:
+
+```typescript
+const form = useForm({
+  defaultValues: {
+    items: [{ price: 10, quantity: 2 }],
+  },
+  computed: {
+    "items.*.lineTotal": {
+      deps: ["items.0.price", "items.0.quantity"],
+      fn: (values, index) =>
+        values.items[index].price * values.items[index].quantity,
+    },
+  },
+});
+```
+
+`deps` entries written for index `0` are re-prefixed per row, so the wildcard template stays in sync when the array grows. Computed values may also be objects or arrays (`fn` can return `{ subtotal, tax, total }`), and `fn` may be `async` — stale resolutions are discarded, so a slow request never overwrites a newer result. Dependency cycles, including transitive ones (`a → b → a`), throw instead of looping.
+
+---
+
 ## Dynamic Registration (`form.compute`)
 
 You can also register a computed field dynamically after form initialization using the `form.compute()` method:

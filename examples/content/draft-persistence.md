@@ -21,11 +21,13 @@ const form = useForm({
   defaultValues: { name: "", bio: "" },
   
   // Storage priorities:
-  // If true (default), loads saved draft first. 
-  // If false, ignores saved draft and uses defaultValues.
-  savedFormFirst: true, 
+  // If false (default), defaultValues win and any stored draft is ignored.
+  // If true, the saved draft is restored over defaultValues.
+  draftFirst: true, 
 });
 ```
+
+Drafts only persist the values that differ from the initial defaults (arrays are stored whole as soon as one element is dirty), and computed fields are never persisted — so a restore can never resurrect untouched defaults or stale derived values.
 
 ---
 

@@ -1,4 +1,4 @@
-export type FieldHelpers<T> = {
+export type FieldHelpers<T, TInput = T> = {
   /**
    * Retrieves the value of the form field.
    *
@@ -10,7 +10,7 @@ export type FieldHelpers<T> = {
    *
    * @param value - The value to set for the form field.
    */
-  set: (value: T) => void;
+  set: (value: T | TInput) => void;
   /**
    * Transforms the value of the form field using the provided function.
    *

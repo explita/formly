@@ -201,3 +201,20 @@ function ProfileForm() {
 ```
 
 Since the normalizer runs on every keystroke, the bound input value stays perfectly formatted in real-time, preventing users from entering invalid characters into your form state.
+
+### Array items and type coercion
+
+Normalizers are matched by exact path first, then by wildcard, so one entry can format every row of a list:
+
+```tsx
+const form = useForm({
+  defaultValues: { items: [{ price: 0, quantity: 1 }] },
+  normalize: {
+    // Applied to items.0.price, items.1.price, ...
+    "items.*.price": Number,
+    "items.*.quantity": Number,
+  },
+});
+```
+
+A normalizer may return a different type than the field receives (as with `Number` above). Formly tracks that in the inferred types, so `form.values.items[i].price` and the `values` passed to `onSubmit`/`onReady` are typed as numbers rather than strings.

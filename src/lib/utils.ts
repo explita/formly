@@ -177,8 +177,43 @@ export function nestFormValues<T extends any>(flat: T): T {
  * the saved entries (e.g. tags added to a draft wiped by the default's empty
  * `tags: []`), or leaking fallback tail elements into a shorter primary array.
  */
-export function mergeValues<T extends any>(primary: T, secondary: T): T {
-  if (primary === undefined || primary === null || primary === "") {
+function isValueEmpty(val: any, baselineVal?: any): boolean {
+  if (val === undefined || val === null || val === "") {
+    return true;
+  }
+  if (baselineVal !== undefined && areFlatValuesEqual(val, baselineVal)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Deep-merges two value trees (`primary` over `secondary`).
+ * When `primary` has an empty/untouched value (or matches `baseline`), `secondary`
+ * is used as a fallback.
+ *
+ * Arrays are treated as atomic — the primary side's array is used wholesale.
+ * This is important for draft restore: `flattenFormValues` encodes an empty
+ * array as `path: []` and a non-empty array as `path.0`, `path.1`, … (no
+ * `path` key). Merging those two encodings element-wise could otherwise produce
+ * a result containing both forms, letting the empty `path: []` marker clobber
+ * the saved entries (e.g. tags added to a draft wiped by the default's empty
+ * `tags: []`), or leaking fallback tail elements into a shorter primary array.
+ */
+export function mergeValues<T extends any>(
+  primary: T,
+  secondary: T,
+  baseline?: any,
+): T {
+  const isPrimaryEmpty = isValueEmpty(primary, baseline);
+  const isSecondaryEmpty = isValueEmpty(secondary, baseline);
+
+  // If primary is empty/untouched and secondary has a real non-empty value, secondary wins.
+  if (isPrimaryEmpty && !isSecondaryEmpty) {
+    return (secondary ?? primary) as T;
+  }
+  // If primary is empty/untouched and secondary is also empty/untouched, fallback.
+  if (isPrimaryEmpty) {
     return (secondary ?? primary) as T;
   }
 
@@ -195,15 +230,25 @@ export function mergeValues<T extends any>(primary: T, secondary: T): T {
       secondary !== null
         ? (secondary as Record<string, any>)
         : {};
+    const baselineObj =
+      typeof baseline === "object" &&
+      !Array.isArray(baseline) &&
+      !(baseline instanceof Date) &&
+      baseline !== null
+        ? (baseline as Record<string, any>)
+        : {};
+
     const result: Record<string, any> = {};
     const keys = new Set([
       ...Object.keys(primary as Record<string, any>),
       ...Object.keys(secondaryObj),
+      ...Object.keys(baselineObj),
     ]);
     for (const key of keys) {
       result[key] = mergeValues(
         (primary as Record<string, any>)[key],
         secondaryObj[key],
+        baselineObj[key],
       );
     }
     return result as T;
@@ -240,11 +285,83 @@ export function determineDirtyFields<T extends any>(
   return result as T;
 }
 
+/**
+ * Extracts ONLY the user-modified (dirty) values from formValues compared to initialValues.
+ *
+ * Arrays with any modified/added/removed elements are included wholly to preserve atomic array integrity.
+ * Untouched defaults and unmodified scalar fields are excluded.
+ */
+export function extractDirtyValues(
+  formValues: Record<string, any>,
+  initialValues: Record<string, any>,
+  dirtyFields?: Record<string, boolean>,
+): Record<string, any> {
+  const flatInitial = flattenFormValues(initialValues || {});
+  const dirtyFlat: Record<string, any> = {};
+
+  // Find all array prefixes where at least one element/field is dirty
+  const dirtyArrayPrefixes = new Set<string>();
+
+  const allKeys = new Set([
+    ...Object.keys(formValues || {}),
+    ...Object.keys(flatInitial),
+  ]);
+
+  for (const key of allKeys) {
+    const currentVal = formValues?.[key];
+    const initialVal = flatInitial[key];
+
+    const isFieldDirty =
+      dirtyFields?.[key] || !areFlatValuesEqual(currentVal, initialVal);
+
+    if (isFieldDirty) {
+      // Check if key belongs to an array (e.g., "items.0.price" -> prefix "items")
+      const arrayMatch = key.match(/^(.+?)\.\d+(\..+)?$/);
+      if (arrayMatch) {
+        dirtyArrayPrefixes.add(arrayMatch[1]);
+      } else if (currentVal !== undefined) {
+        dirtyFlat[key] = currentVal;
+      }
+    }
+  }
+
+  // For any dirty array prefix, include all current elements belonging to that array
+  if (dirtyArrayPrefixes.size > 0) {
+    for (const key of Object.keys(formValues || {})) {
+      for (const prefix of dirtyArrayPrefixes) {
+        if (key === prefix || key.startsWith(`${prefix}.`)) {
+          dirtyFlat[key] = formValues[key];
+        }
+      }
+    }
+  }
+
+  return nestFormValues(dirtyFlat);
+}
+
 export function areFlatValuesEqual(a: any, b: any): boolean {
   if (a === b) return true;
+  if (Number.isNaN(a) && Number.isNaN(b)) return true;
 
   if (a instanceof Date && b instanceof Date) {
     return a.getTime() === b.getTime();
+  }
+
+  if (a instanceof RegExp && b instanceof RegExp) {
+    return a.source === b.source && a.flags === b.flags;
+  }
+
+  if (typeof File !== "undefined" && a instanceof File && b instanceof File) {
+    return (
+      a.name === b.name &&
+      a.size === b.size &&
+      a.type === b.type &&
+      a.lastModified === b.lastModified
+    );
+  }
+
+  if (typeof Blob !== "undefined" && a instanceof Blob && b instanceof Blob) {
+    return false;
   }
 
   if (Array.isArray(a) && Array.isArray(b)) {
@@ -264,7 +381,11 @@ export function areFlatValuesEqual(a: any, b: any): boolean {
     const aKeys = Object.keys(a);
     const bKeys = Object.keys(b);
     if (aKeys.length !== bKeys.length) return false;
-    return aKeys.every((k) => areFlatValuesEqual(a[k], b[k]));
+    return aKeys.every(
+      (k) =>
+        Object.prototype.hasOwnProperty.call(b, k) &&
+        areFlatValuesEqual(a[k], b[k]),
+    );
   }
 
   return false;
@@ -277,19 +398,106 @@ export function shallowEqual(a: Record<string, any>, b: Record<string, any>) {
   return aKeys.length === bKeys.length && aKeys.every((k) => a[k] === b[k]);
 }
 
+/**
+ * Determines which fields in saved draft are actually dirty (user-modified).
+ *
+ * If savedDirty is provided from the draft payload, it is used directly.
+ * Otherwise, compares flattened saved values against defaults and baseline placeholders
+ * to ensure untouched primitive defaults (like 0, false, empty strings) are not treated
+ * as intentional user modifications.
+ */
+export function getDraftDirtyFields({
+  saved,
+  defaults,
+  placeholders,
+}: {
+  saved: Record<string, any>;
+  defaults: Record<string, any>;
+  placeholders?: Record<string, any>;
+}): Record<string, boolean> {
+  const flatSaved = flattenFormValues(saved);
+  const flatDefaults = flattenFormValues(defaults);
+  const flatPlaceholders = placeholders ? flattenFormValues(placeholders) : {};
+
+  const dirty: Record<string, boolean> = {};
+
+  for (const key of Object.keys(flatSaved)) {
+    const savedVal = flatSaved[key];
+    const defaultVal = flatDefaults[key];
+    const placeholderVal = flatPlaceholders[key];
+
+    // If saved value equals current defaults, not dirty
+    if (areFlatValuesEqual(savedVal, defaultVal)) {
+      continue;
+    }
+
+    // If saved value equals untouched placeholder (e.g. 0, false, ""),
+    // and default has a real value, it's an untouched default from the draft creation,
+    // not an intentional user edit.
+    if (
+      placeholderVal !== undefined &&
+      areFlatValuesEqual(savedVal, placeholderVal)
+    ) {
+      continue;
+    }
+
+    dirty[key] = true;
+  }
+
+  return dirty;
+}
+
 export function mergeInitialValues({
   saved,
   defaults,
-  savedFormFirst,
+  draftFirst = false,
   generatePlaceholders,
 }: {
   saved: Record<string, any>;
   defaults: Record<string, any>;
   generatePlaceholders: Record<string, any>;
-  savedFormFirst?: boolean;
+  draftFirst?: boolean;
 }) {
-  const primary = savedFormFirst ? saved : defaults;
-  const secondary = savedFormFirst ? defaults : saved;
+  const nestedPlaceholders = nestFormValues(generatePlaceholders || {});
+
+  // Determine which fields in saved draft are actually modified/dirty
+  const dirtyMap = getDraftDirtyFields({
+    saved,
+    defaults,
+    placeholders: nestedPlaceholders,
+  });
+
+  // Extract ONLY dirty fields from saved draft (and full arrays for any dirty array prefix)
+  const flatSaved = flattenFormValues(saved);
+  const filteredFlatSaved: Record<string, any> = {};
+
+  const dirtyKeys = Object.keys(dirtyMap).filter((k) => dirtyMap[k]);
+  if (dirtyKeys.length > 0) {
+    const dirtyArrayPrefixes = new Set<string>();
+    for (const dk of dirtyKeys) {
+      const match = dk.match(/^(.+?)\.\d+(?:\..+)?$/);
+      if (match) dirtyArrayPrefixes.add(match[1]);
+    }
+
+    for (const key of Object.keys(flatSaved)) {
+      if (
+        dirtyMap[key] ||
+        dirtyKeys.some(
+          (dk) => key.startsWith(`${dk}.`) || dk.startsWith(`${key}.`),
+        ) ||
+        Array.from(dirtyArrayPrefixes).some(
+          (prefix) => key === prefix || key.startsWith(`${prefix}.`),
+        )
+      ) {
+        filteredFlatSaved[key] = flatSaved[key];
+      }
+    }
+  }
+
+  const filteredSaved = nestFormValues(filteredFlatSaved);
+
+  const primary = draftFirst ? filteredSaved : defaults;
+  const secondary = draftFirst ? defaults : filteredSaved;
 
   // `mergeValues` deep-merges nested structures (arrays are atomic), so every
   // input must be nested. `generatePlaceholders` arrives flattened
@@ -297,8 +505,46 @@ export function mergeInitialValues({
   // back out to preserve the previous flat return contract.
   return flattenFormValues(
     mergeValues(
-      mergeValues(primary || {}, secondary || {}),
-      nestFormValues(generatePlaceholders || {}),
+      mergeValues(primary || {}, secondary || {}, nestedPlaceholders),
+      nestedPlaceholders,
     ),
   );
+}
+
+export function isPlainObject(value: unknown): value is Record<string, any> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Deep-merges `overrides` onto `base` for nested plain objects while treating
+ * arrays, Dates, Files, Blobs, and primitives (including `""`, `0`, `false`, `null`)
+ * as atomic values where any defined override (`!== undefined`) replaces `base`.
+ */
+export function deepMergeDefaults(
+  base: Record<string, any>,
+  overrides?: Record<string, any>,
+): Record<string, any> {
+  if (!overrides || !isPlainObject(overrides)) {
+    return isPlainObject(base) ? { ...base } : {};
+  }
+
+  const result: Record<string, any> = isPlainObject(base) ? { ...base } : {};
+
+  for (const key of Object.keys(overrides)) {
+    const overrideVal = overrides[key];
+    if (overrideVal === undefined) continue;
+
+    const baseVal = result[key];
+    if (isPlainObject(baseVal) && isPlainObject(overrideVal)) {
+      result[key] = deepMergeDefaults(baseVal, overrideVal);
+    } else {
+      result[key] = overrideVal;
+    }
+  }
+
+  return result;
 }

@@ -7,6 +7,7 @@ import { WizardFormExample } from "../../../components/wizard";
 import { AsyncValidationExample } from "../../../components/async-validation";
 import { CrossFieldCheckExample } from "../../../components/check";
 import { DraftPersistenceExample } from "../../../components/draft-persistence";
+import { PreloadExample } from "../../../components/preload";
 import { NormalizeExample } from "../../../components/normalize";
 import { ConditionalExample } from "../../../components/conditional";
 import { ExternalAccessExample } from "../../../components/external-access";
@@ -63,6 +64,7 @@ export default function ExamplesPage() {
         <AsyncValidationExample />
         <CrossFieldCheckExample />
         <DraftPersistenceExample />
+        <PreloadExample />
         <NormalizeExample />
         <ConditionalExample />
         <ExternalAccessExample />

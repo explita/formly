@@ -17,7 +17,7 @@ class FormRegistry {
     }, 0);
   }
 
-  add<T>(id: string, form: FormInstance<T>) {
+  add<T, TInput = T>(id: string, form: FormInstance<T, any, any, any, TInput>) {
     const isNew = !this.forms.has(id);
     this.forms.set(id, form);
     if (isNew) {

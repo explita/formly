@@ -10,4 +10,5 @@ export default {
   devtools: "Developer Tools",
   "state-subscriptions": "State Subscriptions",
   "draft-persistence": "Draft Persistence",
+  preload: "Async Preload",
 };

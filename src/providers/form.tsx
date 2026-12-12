@@ -4,51 +4,12 @@ import React, { useEffect } from "react";
 import { useForm } from "../hooks/use-form.js";
 import { FormDevTools } from "../components/devtools/main.js";
 import { css } from "../lib/css.js";
-import type { z } from "zod";
-import { Path } from "../types/path.js";
-import { SchemaType } from "../types/utils.js";
+import { FormInstance } from "../types/utils.js";
 import { DevtoolBoundary } from "../components/devtools/types/index.js";
 import { registry } from "../lib/form-registry.js";
 
-export type FormContextValue<
-  TSchema extends z.ZodObject | undefined = undefined,
-  DefaultValues = TSchema extends undefined
-    ? Record<string, any>
-    : Partial<z.infer<TSchema>>,
-  TComputed extends Record<string, any> = {},
-  TAsyncValidation extends Record<string, any> = {},
-  TSteps extends
-    | Array<Array<Path<SchemaType<TSchema, DefaultValues>>>>
-    | undefined = undefined,
-> = ReturnType<
-  typeof useForm<
-    TSchema,
-    DefaultValues,
-    TComputed,
-    TAsyncValidation,
-    any,
-    TSteps
-  >
->;
-
-type FormProps<
-  TSchema extends z.ZodObject | undefined = undefined,
-  DefaultValues = TSchema extends undefined
-    ? Record<string, any>
-    : Partial<z.infer<TSchema>>,
-  TComputed extends Record<string, any> = {},
-  TAsyncValidation extends Record<string, any> = {},
-  TSteps extends
-    | Array<Array<Path<SchemaType<TSchema, DefaultValues>>>>
-    | undefined = undefined,
-> = {
-  use?: FormContextValue<
-    TSchema,
-    DefaultValues,
-    TComputed,
-    TAsyncValidation,
-    TSteps
-  >;
+type FormProps<T = any, TInput = T> = {
+  use?: FormInstance<T, any, any, any, TInput>;
   children: React.ReactNode;
   as?: "form" | "div" | "section";
   className?: string;
@@ -61,7 +22,8 @@ type FormProps<
   devToolsBoundary?: DevtoolBoundary;
 } & React.HTMLAttributes<HTMLFormElement | HTMLDivElement>;
 
-export const FormContext = React.createContext<FormContextValue<
+export const FormContext = React.createContext<FormInstance<
+  any,
   any,
   any,
   any,
@@ -73,7 +35,7 @@ export const FormContext = React.createContext<FormContextValue<
  * to its children. It also provides a way to render the form as a
  * different HTML element and supports computed fields.
  *
- * @param {FormProps<TSchema, DefaultValues, TComputed>} props - The props for the Form component.
+ * @param {FormProps} props - The props for the Form component.
  * @returns {React.ReactNode} - The rendered Form component.
  *
  * @example
@@ -94,17 +56,7 @@ export const FormContext = React.createContext<FormContextValue<
  *   <Field name="age" label="Age" type="number" />
  * </Form>
  */
-export function Form<
-  TSchema extends z.ZodObject | undefined = undefined,
-  DefaultValues = TSchema extends undefined
-    ? Record<string, any>
-    : Partial<z.infer<TSchema>>,
-  TComputed extends Record<string, any> = {},
-  TAsyncValidation extends Record<string, any> = {},
-  TSteps extends
-    | Array<Array<Path<SchemaType<TSchema, DefaultValues>>>>
-    | undefined = undefined,
->({
+export function Form<T = any, TInput = T>({
   children,
   use,
   as = "form",
@@ -113,7 +65,7 @@ export function Form<
   devTools = true,
   devToolsBoundary = "viewport",
   ...rest
-}: FormProps<TSchema, DefaultValues, TComputed, TAsyncValidation, TSteps>) {
+}: FormProps<T, TInput>) {
   const formInstance = use ?? useForm();
 
   const Element = as;
@@ -149,7 +101,7 @@ export function Form<
     <FormContext.Provider value={formInstance}>
       <Element
         onSubmit={submitFn}
-        className={`explita-form ${className ?? ""}`}
+        className={`explita-form ${className ?? ""}`.trim()}
         data-form-id={formInstance.id}
         {...rest}
       >
@@ -157,7 +109,6 @@ export function Form<
         {children}
         {showDevTools && (
           <FormDevTools
-            //@ts-expect-error
             use={formInstance}
             position={devToolsPos}
             boundary={devToolsBoundary}

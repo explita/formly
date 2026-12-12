@@ -1,7 +1,14 @@
 "use client";
 
 import type { z } from "zod";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   InputValue,
   HandlerContext,
@@ -15,6 +22,8 @@ import {
   InferComputed,
   Prettify,
   SchemaType,
+  InferNormalized,
+  ResolveFormDefault,
 } from "../types/utils.js";
 import {
   debounce,
@@ -30,11 +39,20 @@ import {
   nestFormValues,
   shallowEqual,
   areFlatValuesEqual,
+  extractDirtyValues,
+  mergeInitialValues,
+  deepMergeDefaults,
+  isPlainObject,
 } from "../lib/utils.js";
 import { getDeepValue, getValueByPath } from "../lib/deep-path.js";
-import { formArrayHelper, handlerArrayHelpers } from "../lib/array-helpers.js";
 import {
-  createEmptyValues,
+  extraxtArrayPrefixies,
+  formArrayHelper,
+  handlerArrayHelpers,
+  parseComputedArrayKey,
+} from "../lib/array-helpers.js";
+import {
+  createDefaultValues,
   isZodError,
   isZodSchema,
   mapZodErrors,
@@ -42,9 +60,80 @@ import {
 import { Path, PathValue } from "../types/path.js";
 import { groupHelpers } from "../lib/group-helpers.js";
 import { Field } from "../components/field.js";
+import { FormSpy } from "../components/form-spy.js";
 import { createFormBus } from "../lib/pub-sub.js";
 import { registry } from "../lib/form-registry.js";
 import { useFormInitialization } from "./use-form-initialization.js";
+
+/**
+ * Internal computed-field registration. `fn` is the user-provided function and
+ * `index` is only used by wildcard/array computed fields.
+ */
+type ComputedEntry<T> = ComputedField<T> & {
+  index?: number;
+  arrayPath?: string;
+  fieldName?: string;
+  configKey?: string;
+  fromConfig?: boolean;
+  configFn?: ComputedFn;
+};
+
+function sameStringDeps(a: string[], b: string[]) {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every((dep) => set.has(dep));
+}
+
+type ComputedFn = (values: any, index: number) => any;
+
+/**
+ * Parses an indexed computed field name such as `"items.0.total"`.
+ */
+function parseIndexedComputedName(
+  name: string,
+): { arrayPath: string; index: number; fieldName: string } | null {
+  const match = /^(.*)\.(\d+)\.(.+)$/.exec(name);
+  if (!match) return null;
+  return {
+    arrayPath: match[1],
+    index: Number(match[2]),
+    fieldName: match[3],
+  };
+}
+
+/**
+ * Resolves the freshest `fn` for a registered computed field. Inline configs
+ * recreate closures on every render; subscribing callbacks must always use the
+ * latest one even when the dependency set did not change. Manual per-field
+ * registrations (`form.compute(...)`) win over the config template.
+ */
+function resolveComputedFn(
+  config: Record<string, any> | undefined,
+  name: string,
+  entry: {
+    fn: ComputedFn;
+    configFn?: ComputedFn;
+    arrayPath?: string;
+    fieldName?: string;
+  },
+) {
+  // A manual `form.compute` override replaced the config-provided fn.
+  const configFnAllowed = !entry.configFn || entry.fn === entry.configFn;
+
+  const fromTemplate = (template: any) =>
+    typeof template?.fn === "function" ? template.fn : null;
+
+  if (entry.arrayPath && entry.fieldName) {
+    const template =
+      config?.[`${entry.arrayPath}.*.${entry.fieldName}`] ||
+      config?.[`${entry.arrayPath}*${entry.fieldName}`];
+    const latest = fromTemplate(template);
+    return latest && configFnAllowed ? latest : entry.fn;
+  }
+
+  const latest = fromTemplate(config?.[name]);
+  return latest && configFnAllowed ? latest : entry.fn;
+}
 
 /**
  * A highly performant, custom React hook designed to orchestrate state, validation,
@@ -120,14 +209,17 @@ import { useFormInitialization } from "./use-form-initialization.js";
  */
 export function useForm<
   TSchema extends z.ZodObject<any> | undefined = undefined,
-  TDefault = TSchema extends z.ZodObject<any>
-    ? z.infer<TSchema>
-    : Record<string, any>,
+  TDefault = TSchema extends z.ZodObject<any> ? z.infer<TSchema> : unknown,
   TComputed extends Record<string, any> = {},
   TAsyncValidation extends Record<string, any> = {},
   TCascade extends Record<string, any> = {},
-  TSteps extends Array<Array<Path<SchemaType<TSchema, TDefault>>>> | undefined =
-    undefined,
+  TSteps extends
+    | Array<
+        Array<Path<SchemaType<TSchema, ResolveFormDefault<TDefault, TPreload>>>>
+      >
+    | undefined = undefined,
+  TNormalize extends Record<string, any> = {},
+  TPreload = unknown,
 >(
   options?: FormOptions<
     TSchema,
@@ -135,29 +227,42 @@ export function useForm<
     TComputed,
     TAsyncValidation,
     any,
-    TSteps
+    TSteps,
+    TNormalize,
+    TPreload
   > & {
     cascade?: {
       [K in keyof TCascade]: CascadeField<
-        SchemaType<TSchema, TDefault>,
+        SchemaType<TSchema, ResolveFormDefault<TDefault, TPreload>>,
         TCascade[K]
       >;
     };
     // steps?: Array<Array<Path<SchemaType<TSchema, TDefault>>>>;
   },
 ): FormInstance<
-  TSchema extends z.ZodObject<any>
-    ? Prettify<z.infer<TSchema> & InferComputed<TComputed>>
-    : Prettify<TDefault & InferComputed<TComputed>>,
+  InferNormalized<
+    TSchema extends z.ZodObject<any>
+      ? Prettify<z.infer<TSchema> & InferComputed<TComputed>>
+      : Prettify<
+          ResolveFormDefault<TDefault, TPreload> & InferComputed<TComputed>
+        >,
+    TNormalize
+  >,
   TAsyncValidation,
   TCascade,
   //@ts-expect-error steps is not infered correctly
-  TSteps
+  TSteps,
+  TSchema extends z.ZodObject<any>
+    ? Prettify<z.infer<TSchema> & InferComputed<TComputed>>
+    : Prettify<
+        ResolveFormDefault<TDefault, TPreload> & InferComputed<TComputed>
+      >
 > {
   const {
     schema,
     validateOn = "change-submit",
     defaultValues = {} as TDefault,
+    preload,
     errors = {},
     mode = "controlled",
     errorParser,
@@ -167,17 +272,21 @@ export function useForm<
     onReady,
     autoFocusOnError = true,
     autoClearError = true,
-    savedFormFirst = true,
+    draftFirst = false,
     preventUnload = false,
   } = options || {};
 
-  const persistKey = options?.persistKey || options?.id;
+  const persistKey = options?.persistKey;
   const formIdRef = useRef<string>(
-    persistKey || `form_${Math.random().toString(36).substring(2, 9)}`,
+    options?.id ||
+      persistKey ||
+      `form_${Math.random().toString(36).substring(2, 9)}`,
   );
 
   const cascadeRef = useRef(options?.cascade);
   cascadeRef.current = options?.cascade;
+  const computedRef = useRef(computed);
+  computedRef.current = computed;
   const arrayKeysRef = useRef<Record<string, string[]>>({});
 
   const channelBus = useMemo(() => createFormBus(), []);
@@ -195,6 +304,81 @@ export function useForm<
       isMountedRef.current = false;
     };
   }, []);
+
+  // async preload state
+  const preloadRef = useRef(preload);
+  preloadRef.current = preload;
+  const preloadVersionRef = useRef(0);
+  const hasPreload = Boolean(preload && preload.enabled !== false);
+  const preloadEnabled = hasPreload;
+  const preloadDeps = preload?.deps ?? [];
+
+  const [preloadedState, setPreloadedState] = useState<{
+    generation: number;
+    data: Record<string, any> | null;
+  }>({ generation: 0, data: null });
+  const [isPreloading, setIsPreloading] = useState<boolean>(preloadEnabled);
+  const [preloadError, setPreloadError] = useState<unknown>(null);
+
+  const effectiveDefaults = useMemo(() => {
+    const base = isPlainObject(defaultValues)
+      ? (defaultValues as Record<string, any>)
+      : {};
+    if (!preloadedState.data) return base;
+    return deepMergeDefaults(base, preloadedState.data);
+  }, [defaultValues, preloadedState.data]);
+
+  const runPreload = useCallback(async () => {
+    const currentPreload = preloadRef.current;
+    if (!currentPreload || currentPreload.enabled === false) {
+      if (isMountedRef.current) {
+        setIsPreloading(false);
+      }
+      return;
+    }
+
+    const version = ++preloadVersionRef.current;
+    setIsPreloading(true);
+    setPreloadError(null);
+
+    try {
+      const data = await currentPreload.fn();
+      if (!isMountedRef.current || version !== preloadVersionRef.current) {
+        return;
+      }
+
+      if (data && typeof data === "object") {
+        setPreloadedState({
+          generation: version,
+          data: structuredClone(data) as Record<string, any>,
+        });
+        currentPreload.onSuccess?.(data as any);
+      }
+    } catch (err) {
+      if (!isMountedRef.current || version !== preloadVersionRef.current) {
+        return;
+      }
+      setPreloadError(err);
+      currentPreload.onError?.(err);
+    } finally {
+      if (isMountedRef.current && version === preloadVersionRef.current) {
+        setIsPreloading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!preloadEnabled) {
+      setIsPreloading(false);
+      return;
+    }
+
+    void runPreload();
+
+    return () => {
+      preloadVersionRef.current++;
+    };
+  }, [preloadEnabled, runPreload, ...preloadDeps]);
 
   // validation state for debounced async operations
   const [validatingFields, setValidatingFields] = useState<
@@ -224,11 +408,13 @@ export function useForm<
   const formValues = useRef({} as Record<string, any>);
   const initialValuesRef = useRef<any>(null);
   if (initialValuesRef.current === null) {
-    initialValuesRef.current = structuredClone(defaultValues);
+    initialValuesRef.current = structuredClone(effectiveDefaults);
   }
   const computing = useRef<Set<string>>(new Set());
-  const computedFieldsRef = useRef<Record<string, ComputedField<TDefault>>>({});
+  const computedFieldsRef = useRef<Record<string, ComputedEntry<TDefault>>>({});
   const computedUnsubscribesRef = useRef<Record<string, (() => void)[]>>({});
+  const computedGraphRef = useRef<Record<string, string[]>>({});
+  const computedRunTokensRef = useRef<Record<string, number>>({});
 
   // watched fields state (triggers re-renders)
   const watchedFieldsRef = useRef<Set<string>>(new Set());
@@ -303,7 +489,7 @@ export function useForm<
   const generatePlaceholders = useMemo(() => {
     if (mode === "controlled")
       return flattenFormValues({
-        ...createEmptyValues(currentSchema.current),
+        ...createDefaultValues(currentSchema.current),
         // ...defaultValues,
       });
 
@@ -367,14 +553,35 @@ export function useForm<
 
       draftListeners.current.save?.(formValues.current);
 
-      if (channel === "immediate") {
-        writeDraftImmediate(persistKey, nestFormValues(formValues.current));
+      // Computed fields are derived: never persist them in drafts, otherwise a
+      // stale derived value can be restored before it is recomputed. Strip
+      // their flat keys *before* diffing so nested computed paths
+      // (e.g. `"totals.grand"`) cannot leak in through a parent object.
+      const persistableValues = { ...formValues.current };
+      for (const key of Object.keys(persistableValues)) {
+        if (computedFieldsRef.current[key]) delete persistableValues[key];
+      }
+
+      const dirtyPayload = extractDirtyValues(
+        persistableValues,
+        initialValuesRef.current || effectiveDefaults || {},
+        dirtyFieldsRef.current,
+      );
+
+      // If no dirty fields, remove any stale draft from storage
+      if (Object.keys(dirtyPayload).length === 0) {
+        deleteDraft(persistKey);
         return;
       }
 
-      writeDraft(persistKey, nestFormValues(formValues.current));
+      if (channel === "immediate") {
+        writeDraftImmediate(persistKey, dirtyPayload);
+        return;
+      }
+
+      writeDraft(persistKey, dirtyPayload);
     },
-    [persistKey],
+    [persistKey, effectiveDefaults],
   );
 
   const setSchema = useCallback((newSchema?: z.ZodObject<any>) => {
@@ -387,6 +594,21 @@ export function useForm<
     }
   }, []);
 
+  const normalizeRef = useRef(options?.normalize);
+  normalizeRef.current = options?.normalize;
+
+  function applyNormalizer(name: string, value: any, previousValue: any) {
+    const activeNormalize = normalizeRef.current as Record<
+      string,
+      ((value: any, prev: any) => any) | undefined
+    >;
+    if (!activeNormalize) return value;
+
+    const wildcardName = name.replace(/\.\d+($|\.)/g, ".*$1");
+    const normalizer = activeNormalize[name] || activeNormalize[wildcardName];
+    return normalizer ? normalizer(value, previousValue) : value;
+  }
+
   const setValue = useCallback(
     (name: string, value: any, opts: { silent?: boolean } = {}) => {
       if (mode === "uncontrolled") return;
@@ -394,9 +616,7 @@ export function useForm<
       const previousValue = formValues.current[name];
 
       // Apply declarative normalizer if present
-      if (options?.normalize && (options.normalize as any)[name]) {
-        value = (options.normalize as any)[name](value, previousValue);
-      }
+      value = applyNormalizer(name, value, previousValue);
 
       value = applyTransformations(name as string, value);
 
@@ -408,15 +628,41 @@ export function useForm<
       }
 
       // Always update ref for consistency
+      const isComputed = !!computedFieldsRef.current[name];
+
+      // Never leave stale nested remnants of a previous object/array computed
+      // value behind when the derived value changes shape (`{...}` → number).
+      if (isComputed) {
+        const prefix = `${name}.`;
+        for (const key of Object.keys(formValues.current)) {
+          if (key.startsWith(prefix)) delete formValues.current[key];
+        }
+      }
+
       formValues.current[name] = value;
-      markDirty(name);
+
+      if (isComputed) {
+        // Derived values are never "dirty" user edits and must not leak into
+        // drafts/changes bookkeeping.
+        delete dirtyFieldsRef.current[name];
+      } else {
+        const initialValue = getValueByPath(
+          initialValuesRef.current || effectiveDefaults,
+          name,
+        );
+        if (areFlatValuesEqual(value, initialValue)) {
+          delete dirtyFieldsRef.current[name];
+        } else {
+          markDirty(name);
+        }
+      }
 
       if (!opts.silent) {
         channelBus.channel("value:*").emit(getValues());
         channelBus.channel(`value:${name}` as any).emit(value);
 
         if (
-          !computedFieldsRef.current[name] &&
+          !isComputed &&
           (validateOn === "change-submit" || validateOn === "change")
         ) {
           validateField(name, value);
@@ -437,10 +683,10 @@ export function useForm<
         // Update state if field is watched or we are in controlled mode (triggers re-render)
         if (watchedFieldsRef.current.has(name)) {
           // || mode === "controlled"
-          writeDraftDebounced("immediate");
+          if (!isComputed) writeDraftDebounced("immediate");
           triggerRerender();
         } else {
-          writeDraftDebounced();
+          if (!isComputed) writeDraftDebounced();
           evaluateConditionals();
         }
       }
@@ -448,10 +694,17 @@ export function useForm<
     [mode, writeDraftDebounced, runAsyncValidation],
   );
 
+  // Keep the latest setValue reachable from stable callbacks (the computed
+  // registry outlives individual renders).
+  const setValueRef = useRef(setValue);
+  setValueRef.current = setValue;
+  // Assigned once the computed helpers below are created.
+  const reconcileComputedArraysRef = useRef<() => void>(() => {});
+
   const setValues = useCallback(
     (
       values: any,
-      options?: {
+      setOpts?: {
         overwrite?: boolean;
       },
       skipWriteDraft = false,
@@ -459,52 +712,62 @@ export function useForm<
       // Flatten incoming values for consistent key access
       const flattened = flattenFormValues(values);
 
-      // Reset computed fields to their empty/default types if overwriting
-      const computedValues: Record<string, any> = {};
-      if (options?.overwrite) {
-        Object.keys(computedFieldsRef.current).forEach((key) => {
-          const val = formValues.current[key];
-          if (Array.isArray(val)) {
-            computedValues[key] = [];
-          } else if (typeof val === "string" || val instanceof Date) {
-            computedValues[key] = "";
-          } else if (typeof val === "number") {
-            computedValues[key] = 0;
-          } else if (typeof val === "boolean") {
-            computedValues[key] = false;
-          } else if (typeof val === "object" && val !== null) {
-            computedValues[key] = {};
-          } else if (typeof val === "object" && val === null) {
-            computedValues[key] = null;
-          } else {
-            computedValues[key] = undefined;
-          }
-        });
+      if (normalizeRef.current) {
+        for (const key of Object.keys(flattened)) {
+          flattened[key] = applyNormalizer(
+            key,
+            flattened[key],
+            formValues.current[key],
+          );
+        }
       }
 
-      const keysToNotify = options?.overwrite
+      // Computed values are intentionally preserved during overwrites rather
+      // than reset to empty placeholders (which briefly exposed `{}` for
+      // object/array computed fields). `reconcileComputedArrays` below drops
+      // values whose array index no longer exists, and dependency
+      // notifications/`initialize` refresh them right after this write.
+      const preservedComputed: Record<string, any> = {};
+      if (setOpts?.overwrite) {
+        for (const key of Object.keys(computedFieldsRef.current)) {
+          if (key in formValues.current) {
+            preservedComputed[key] = formValues.current[key];
+          }
+        }
+      }
+
+      const keysToNotify = setOpts?.overwrite
         ? new Set([
             ...Object.keys(formValues.current),
             ...Object.keys(flattened),
-            ...Object.keys(computedValues),
+            ...Object.keys(preservedComputed),
           ])
         : new Set(Object.keys(flattened));
 
       formValues.current = {
-        ...(options?.overwrite ? {} : formValues.current),
+        ...(setOpts?.overwrite ? {} : formValues.current),
+        ...preservedComputed,
         ...flattened,
-        ...computedValues,
       };
+
+      // Drop registrations (and their stale values) for array indices that no
+      // longer exist after this write.
+      reconcileComputedArraysRef.current();
 
       channelBus.channel("value:*").emit(getValues());
 
       // 🔔 Notify all affected subscribers
       keysToNotify.forEach((key) => {
+        if (!(key in formValues.current)) return;
         channelBus.channel(`value:${key}` as any).emit(getValue(key));
         notifySubscribers(key as any);
       });
 
       if (!skipWriteDraft) {
+        Object.keys(flattened).forEach((key) => {
+          if (computedFieldsRef.current[key]) return;
+          dirtyFieldsRef.current[key] = true;
+        });
         // Trigger rerender when structure changes
         triggerRerender();
 
@@ -768,7 +1031,7 @@ export function useForm<
           (path) => path === subPath || path.startsWith(`${subPath}.`),
         );
         if (shouldNotify) {
-          const value = getValue(subPath as Path<TDefault>) || "";
+          const value = getValue(subPath as Path<TDefault>) ?? "";
           for (const cb of subscribers) {
             cb(value);
           }
@@ -788,7 +1051,7 @@ export function useForm<
     (
       nameOrCallback: string | string[] | Subscriber<any>,
       callback?: Subscriber<any>,
-      opts?: { internalRef?: string },
+      opts?: { internalRef?: string; immediate?: boolean },
     ) => {
       // --- GLOBAL SUBSCRIPTION ---
       if (typeof nameOrCallback === "function") {
@@ -817,8 +1080,7 @@ export function useForm<
           fieldSubscribersRef.current[field] = subscribers;
         }
 
-        cb(getValue(field));
-
+        if (opts?.immediate !== false) cb(getValue(field));
         subscribers.add(cb);
       }
 
@@ -848,35 +1110,102 @@ export function useForm<
     [],
   );
 
-  async function safeCompute(
-    name: string,
-    fn: (values: TDefault, index: number) => any,
-    index?: number,
-    opts?: { silent?: boolean },
-  ) {
-    if (computing.current.has(name)) return; // avoid infinite loops
-    computing.current.add(name);
+  // -----------------------------
+  // Computed fields
+  // -----------------------------
 
-    try {
-      //@ts-ignore
-      const result = fn(getValues(), index);
+  /**
+   * Returns true when adding edges from `name` to `deps` would create a
+   * circular dependency (including transitive cycles).
+   */
+  const wouldCreateComputedCycle = useCallback(
+    (name: string, deps: string[]): boolean => {
+      const graph = computedGraphRef.current;
+      const stack = [...deps];
+      const seen = new Set<string>();
 
-      const currentValue = getValue(name as Path<TDefault>);
-      if (result instanceof Promise) {
-        result.then((value) => {
-          if (value !== currentValue) {
-            setValue(name, value, opts);
-          }
-        });
-      } else {
-        if (result !== currentValue) {
-          setValue(name, result, opts);
-        }
+      while (stack.length > 0) {
+        const dep = stack.pop()!;
+        if (dep === name) return true;
+        if (seen.has(dep)) continue;
+        seen.add(dep);
+
+        const next = graph[dep];
+        if (next) stack.push(...next);
       }
-    } finally {
-      computing.current.delete(name);
+
+      return false;
+    },
+    [],
+  );
+
+  const removeComputed = useCallback((name: string) => {
+    const unsubs = computedUnsubscribesRef.current[name];
+    if (unsubs) {
+      unsubs.forEach((unsub) => unsub());
+      delete computedUnsubscribesRef.current[name];
     }
-  }
+
+    delete computedFieldsRef.current[name];
+    delete computedGraphRef.current[name];
+    delete computedRunTokensRef.current[name];
+    delete formValues.current[name];
+    const prefix = `${name}.`;
+    for (const key of Object.keys(formValues.current)) {
+      if (key.startsWith(prefix)) delete formValues.current[key];
+    }
+    delete dirtyFieldsRef.current[name];
+    delete touchedFieldsRef.current[name];
+    delete formErrors.current[name];
+    computing.current.delete(name);
+  }, []);
+
+  const safeCompute = useCallback(
+    (name: string, opts?: { silent?: boolean }): boolean => {
+      const entry = computedFieldsRef.current[name];
+      if (!entry) return false;
+      if (computing.current.has(name)) return false; // avoid synchronous recursion
+
+      computing.current.add(name);
+      const token = (computedRunTokensRef.current[name] || 0) + 1;
+      computedRunTokensRef.current[name] = token;
+
+      try {
+        const fn = resolveComputedFn(computedRef.current, name, entry);
+        const result = fn(getValues(), entry.index as number);
+
+        if (result instanceof Promise) {
+          result
+            .then((value) => {
+              // Discard stale async computations.
+              if (computedRunTokensRef.current[name] !== token) return;
+
+              const currentValue = getValue(name as Path<TDefault>);
+              if (areFlatValuesEqual(value, currentValue)) return;
+
+              // Async results arrive after render/init, so always publish them
+              // as normal updates (the init-time `silent` flag must not mute
+              // subscribers).
+              setValueRef.current(name, value);
+              triggerRerender();
+            })
+            .catch((err) => {
+              console.error(`Computed field "${name}" failed:`, err);
+            });
+          return false;
+        }
+
+        const currentValue = getValue(name as Path<TDefault>);
+        if (areFlatValuesEqual(result, currentValue)) return false;
+
+        setValueRef.current(name, result, opts);
+        return true;
+      } finally {
+        computing.current.delete(name);
+      }
+    },
+    [getValue, getValues, triggerRerender],
+  );
 
   const compute = useCallback(
     (
@@ -885,52 +1214,247 @@ export function useForm<
       maybeFn?: (values: any, index: number) => any,
       index?: number,
       opts?: { silent?: boolean },
-    ) => {
-      const deps = Array.isArray(depsOrFn) ? depsOrFn : null;
+    ): boolean => {
+      const deps: any[] = Array.isArray(depsOrFn) ? depsOrFn : [];
       const fn = Array.isArray(depsOrFn) ? maybeFn! : depsOrFn;
-
-      if (deps && deps.includes(name))
-        throw new Error(`Computed field "${name}" cannot depend on itself.`);
-
-      // if (Object.keys(formValues.current || {}).includes(name)) {
-      //   throw new Error(`Computed field "${name}" already exists`);
-      // }
 
       if (typeof fn !== "function") {
         throw new Error("Invalid compute function");
       }
 
-      // Cleanup previous subscriptions for this computed field
-      if (computedUnsubscribesRef.current[name]) {
-        computedUnsubscribesRef.current[name].forEach((unsub) => unsub());
+      const stringDeps = deps.filter(
+        (dep): dep is string => typeof dep === "string",
+      );
+
+      if (stringDeps.includes(name)) {
+        throw new Error(`Computed field "${name}" cannot depend on itself.`);
       }
-      computedUnsubscribesRef.current[name] = [];
 
-      // Store for introspection
-      //@ts-ignore
-      computedFieldsRef.current[name as string] = { deps, fn };
+      if (wouldCreateComputedCycle(name, stringDeps)) {
+        throw new Error(
+          `Computed field "${name}" has a circular dependency (${[
+            ...stringDeps,
+            name,
+          ].join(" -> ")}).`,
+        );
+      }
 
-      // Initial compute
-      void safeCompute(name, fn, index, opts);
+      const previous = computedFieldsRef.current[name];
+      const config = computedRef.current;
+      const indexed = parseIndexedComputedName(name);
+      const templateKey = indexed
+        ? config?.[`${indexed.arrayPath}.*.${indexed.fieldName}`]
+          ? `${indexed.arrayPath}.*.${indexed.fieldName}`
+          : config?.[`${indexed.arrayPath}*${indexed.fieldName}`]
+            ? `${indexed.arrayPath}*${indexed.fieldName}`
+            : null
+        : null;
+      const template = templateKey ? config![templateKey] : null;
+      // Array helpers register each index with the config's own `fn`, while a
+      // manual per-index `form.compute` passes a different function.
+      const configDriven = !!template && template.fn === fn;
 
-      // Subscribe to form changes
-      if (deps && deps.length > 0) {
-        deps.forEach((dep) => {
-          // Only subscribe if dependency is a string (field name)
-          if (typeof dep === "string") {
-            const unsub = subscribe(
-              dep,
-              () => void safeCompute(name, fn, index),
-            );
+      const previousStringDeps = previous
+        ? (previous.deps || []).filter(
+            (dep): dep is string => typeof dep === "string",
+          )
+        : null;
+      const depsChanged =
+        !previous || !sameStringDeps(previousStringDeps!, stringDeps);
+
+      computedGraphRef.current[name] = stringDeps;
+
+      if (depsChanged) {
+        const existing = computedUnsubscribesRef.current[name];
+        if (existing) existing.forEach((unsub) => unsub());
+        computedUnsubscribesRef.current[name] = [];
+
+        if (stringDeps.length > 0) {
+          for (const dep of stringDeps) {
+            const unsub = subscribe(dep, () => void safeCompute(name), {
+              immediate: false,
+            });
             computedUnsubscribesRef.current[name].push(unsub);
           }
-        });
-      } else {
-        const unsub = subscribe(() => void safeCompute(name, fn, index));
-        computedUnsubscribesRef.current[name].push(unsub);
+        } else if (deps.length === 0) {
+          // No dependencies at all: recompute whenever any value changes.
+          const unsub = subscribe(() => void safeCompute(name), undefined, {
+            immediate: false,
+          });
+          computedUnsubscribesRef.current[name].push(unsub);
+        }
       }
+
+      computedFieldsRef.current[name] = {
+        ...(previous || {}),
+        ...(indexed && templateKey
+          ? {
+              arrayPath: indexed.arrayPath,
+              fieldName: indexed.fieldName,
+              configKey: templateKey,
+              fromConfig: configDriven,
+            }
+          : {}),
+        ...(configDriven ? { configFn: fn as ComputedFn } : {}),
+        deps,
+        fn,
+        index,
+      } as ComputedEntry<TDefault>;
+
+      return safeCompute(name, opts);
+    },
+    [subscribe, safeCompute, wouldCreateComputedCycle],
+  );
+
+  /**
+   * Unregisters computed fields that belong to array indices which no longer
+   * exist (e.g. `items.2.total` after an item is removed).
+   */
+  const removeStaleArrayComputed = useCallback(
+    (arrayPath: string, fieldName: string, length: number): boolean => {
+      const prefix = `${arrayPath}.`;
+      const suffix = `.${fieldName}`;
+      let removed = false;
+
+      for (const key of Object.keys(computedFieldsRef.current)) {
+        if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+
+        const indexPart = key.slice(prefix.length, key.length - suffix.length);
+        if (!/^\d+$/.test(indexPart)) continue;
+
+        if (Number(indexPart) >= length) {
+          removeComputed(key);
+          removed = true;
+        }
+      }
+
+      return removed;
+    },
+    [removeComputed],
+  );
+
+  const getArrayDataLength = useCallback(
+    (arrayPath: string, values: Record<string, any>) => {
+      const prefix = `${arrayPath}.`;
+      const indices = new Set<number>();
+
+      for (const key of Object.keys(values)) {
+        if (!key.startsWith(prefix)) continue;
+        // Ignore computed leaves: a preserved `items.2.total` must not keep a
+        // removed item alive during reconciliation.
+        if (computedFieldsRef.current[key]) continue;
+
+        const indexPart = key.slice(prefix.length).split(".")[0];
+        if (!/^\d+$/.test(indexPart)) continue;
+        indices.add(Number(indexPart));
+      }
+
+      return indices.size;
     },
     [],
+  );
+
+  const reconcileComputedArrays = useCallback(() => {
+    const config = computedRef.current;
+    if (!config) return;
+
+    for (const key in config) {
+      const parsed = parseComputedArrayKey(key);
+      if (!parsed) continue;
+
+      const length = getArrayDataLength(parsed.arrayPath, formValues.current);
+      removeStaleArrayComputed(parsed.arrayPath, parsed.fieldName, length);
+    }
+  }, [getArrayDataLength, removeStaleArrayComputed]);
+
+  reconcileComputedArraysRef.current = reconcileComputedArrays;
+
+  /**
+   * (Re)registers every configured computed field against the current values.
+   * Reads the latest config through `computedRef` so a new `fn` closure is
+   * picked up without forcing a full re-registration on every render.
+   */
+  const registerComputed = useCallback(
+    (
+      currentValues: Record<string, any>,
+      opts?: { silent?: boolean },
+    ): boolean => {
+      const config = computedRef.current;
+      if (!config) return false;
+
+      let changed = false;
+
+      for (const key in config) {
+        const { deps, fn } = config[key];
+        const parsed = parseComputedArrayKey(key);
+
+        if (parsed) {
+          const { arrayPath, fieldName } = parsed;
+          const length = getArrayDataLength(arrayPath, currentValues);
+
+          if (removeStaleArrayComputed(arrayPath, fieldName, length)) {
+            changed = true;
+          }
+
+          for (let i = 0; i < length; i++) {
+            const computedName = `${arrayPath}.${i}.${fieldName}`;
+            const fieldDeps = extraxtArrayPrefixies(arrayPath, i, deps);
+            const didChange = compute(
+              computedName,
+              fieldDeps,
+              fn as (values: any, index: number) => any,
+              i,
+              opts,
+            );
+
+            const entry = computedFieldsRef.current[computedName];
+            if (entry) {
+              entry.arrayPath = arrayPath;
+              entry.fieldName = fieldName;
+              entry.configKey = key;
+              entry.fromConfig = true;
+              entry.configFn = fn as ComputedFn;
+            }
+
+            changed = didChange || changed;
+          }
+        } else {
+          const didChange = compute(
+            key,
+            deps || [],
+            fn as (values: any, index: number) => any,
+            undefined,
+            opts,
+          );
+
+          const entry = computedFieldsRef.current[key];
+          if (entry) {
+            entry.configKey = key;
+            entry.fromConfig = true;
+            entry.configFn = fn as ComputedFn;
+          }
+
+          changed = didChange || changed;
+        }
+      }
+
+      // Drop fields that were previously registered from the `computed` option
+      // but are no longer part of it.
+      const activeConfigKeys = new Set(Object.keys(config));
+      for (const name of Object.keys(computedFieldsRef.current)) {
+        const entry = computedFieldsRef.current[name];
+        if (
+          entry.fromConfig &&
+          (!entry.configKey || !activeConfigKeys.has(entry.configKey))
+        ) {
+          removeComputed(name);
+          changed = true;
+        }
+      }
+
+      return changed;
+    },
+    [compute, getArrayDataLength, removeComputed, removeStaleArrayComputed],
   );
 
   const transform = useCallback(
@@ -1124,7 +1648,6 @@ export function useForm<
       delete fieldRefs.current[name as string];
       delete dirtyFieldsRef.current[name as string];
       delete touchedFieldsRef.current[name as string];
-      delete computedFieldsRef.current[name as string];
       fieldsTransformsRef.current.delete(name as string);
       delete formErrors.current[name];
       fieldsValidationsRef.current.delete(name);
@@ -1150,18 +1673,23 @@ export function useForm<
   // Draft restoration & computed logic are internally guarded.
   const { initialize } = useFormInitialization({
     //@ts-ignore
-    defaultValues,
+    defaultValues: effectiveDefaults,
     persistKey,
-    savedFormFirst,
+    draftFirst,
     generatePlaceholders,
-    //@ts-ignore
     computed,
     draftListeners,
     onReady,
     setValues,
     createHandlerContext,
-    compute,
+    registerComputed,
     initialValuesRef,
+    dirtyFieldsRef,
+    hasPreload,
+    preloadGeneration: preloadedState.generation,
+    isPreloading,
+    getCurrentFlatValues: () => formValues.current,
+    triggerRerender,
   });
 
   const reset = useCallback(
@@ -1173,10 +1701,12 @@ export function useForm<
       dirtyFieldsRef.current = {};
       touchedFieldsRef.current = {};
 
-      const resetValues = {
-        ...generatePlaceholders,
-        ...(opts?.ignoreDefaults ? {} : defaultValues),
-      };
+      const resetValues = mergeInitialValues({
+        saved: {},
+        defaults: opts?.ignoreDefaults ? {} : effectiveDefaults,
+        draftFirst: false,
+        generatePlaceholders,
+      });
 
       setValues(resetValues, { overwrite: true }, true);
 
@@ -1197,7 +1727,7 @@ export function useForm<
       triggerRerender();
     },
     [
-      defaultValues,
+      effectiveDefaults,
       persistKey,
       getValues,
       getValue,
@@ -1208,11 +1738,34 @@ export function useForm<
     ],
   );
 
-  const resetField = useCallback((name: string) => {
-    const combined = { ...generatePlaceholders, ...defaultValues };
-    setValue(name, combined[name]);
-    markTouched(name as string);
-  }, []);
+  const resetField = useCallback(
+    (name: string) => {
+      const combined = {
+        ...generatePlaceholders,
+        ...flattenFormValues(effectiveDefaults),
+      };
+      const defaultValue = combined[name];
+
+      formValues.current[name] = defaultValue;
+      delete dirtyFieldsRef.current[name];
+      delete touchedFieldsRef.current[name];
+      setFieldError(name, undefined);
+
+      channelBus.channel("value:*").emit(getValues());
+      //@ts-ignore
+      channelBus.channel(`value:${name}`).emit(defaultValue);
+      //@ts-ignore
+      notifySubscribers(name);
+      writeDraftDebounced();
+    },
+    [
+      generatePlaceholders,
+      effectiveDefaults,
+      setFieldError,
+      getValues,
+      writeDraftDebounced,
+    ],
+  );
 
   // -----------------------------
   // Async Validation Assignments
@@ -1303,7 +1856,7 @@ export function useForm<
   // -----------------------------
   const getChanges = useCallback(() => {
     const flatDefaults = flattenFormValues(
-      initialValuesRef.current || defaultValues,
+      initialValuesRef.current || effectiveDefaults,
     );
     const flatCurrent = flattenFormValues(formValues.current);
     const changes: Record<string, any> = {};
@@ -1314,7 +1867,7 @@ export function useForm<
     }
 
     return nestFormValues(changes);
-  }, []);
+  }, [effectiveDefaults]);
 
   // Pure React state — no metaRef at all
   const [meta, setMeta] = useState<Record<string, unknown>>({});
@@ -1453,7 +2006,6 @@ export function useForm<
         return formValues.current;
       },
       setValues,
-      //@ts-ignore
       computed,
       compute,
       getCurrentArrayValue: () => getDeepValue(formValues.current, path),
@@ -1464,19 +2016,22 @@ export function useForm<
     });
   }, []);
 
-  const group = useCallback(<P extends Path<TDefault>>(path: P) => {
-    return groupHelpers({
-      path,
-      //@ts-ignore
-      formValues: formValues.current,
-      //@ts-ignore
-      defaultValues,
-      setValues,
-      getCurrentValue: () => getDeepValue(formValues.current, path),
-      validateField,
-      validatePartial,
-    });
-  }, []);
+  const group = useCallback(
+    <P extends Path<TDefault>>(path: P) => {
+      return groupHelpers({
+        path,
+        //@ts-ignore
+        formValues: formValues.current,
+        //@ts-ignore
+        defaultValues: effectiveDefaults,
+        setValues,
+        getCurrentValue: () => getDeepValue(formValues.current, path),
+        validateField,
+        validatePartial,
+      });
+    },
+    [effectiveDefaults],
+  );
 
   const debug = useCallback(() => {
     const cascadeState = {} as any;
@@ -1825,6 +2380,18 @@ export function useForm<
     ],
   );
 
+  const boundFormRef = useRef<any>(null);
+  const Spy = useMemo(
+    () =>
+      function BoundFormSpy(props: any) {
+        return createElement(FormSpy, {
+          ...props,
+          use: props.use ?? boundFormRef.current,
+        });
+      },
+    [],
+  );
+
   const values = {
     register,
     validate: async () => {
@@ -1852,7 +2419,7 @@ export function useForm<
       if (onSubmit) {
         handleSubmit(onSubmit)();
       } else {
-        validateAndSubmit();
+        void validateAndSubmit();
       }
     },
     subscribe,
@@ -1891,7 +2458,13 @@ export function useForm<
     validated: isValidated,
     isValidating,
     validatingFields,
-    busy: isSubmitting || isValidating,
+    busy: isSubmitting || isValidating || isPreloading,
+    preload: {
+      isLoading: isPreloading,
+      isError: preloadError !== null,
+      error: preloadError,
+      reload: runPreload,
+    },
     getChanges,
     isDirty,
     markDirty,
@@ -1906,6 +2479,7 @@ export function useForm<
     debug,
     watch,
     Field,
+    Spy,
     channel: channelBus.channel,
     meta: formMetadata,
     get cascade() {
@@ -1934,6 +2508,7 @@ export function useForm<
 
   const lastValuesRef = useRef(values);
   lastValuesRef.current = values;
+  boundFormRef.current = values;
 
   useEffect(() => {
     return () => {

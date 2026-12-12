@@ -16,7 +16,8 @@ Formly provides a flexible form management solution with built-in validation, dy
 - 🧩 **100% Type-Safe**: Auto-inferred nested paths, option cascades, normalizers, and wizard steps.
 - ✅ **First-Class Schema Validation**: Native, seamless integration with Zod schemas.
 - 📋 **Auto-Keyed Dynamic Arrays**: Lists tracked via parallel, persistent unique keys for perfect React reconciliation and smooth animations.
-- 🧮 **Dynamic Computed Fields**: Derive values reactively from other form fields or external React state.
+- 🧮 **Dynamic Computed Fields**: Derive values reactively from other form fields or external React state — including wildcard per-row computations like `items.*.total`.
+- ☁️ **Async Preloaded Defaults (`preload`)**: Hydrate initial values from an API, track loading/error state on `form.preload`, and re-run the loader when dependencies change without clobbering user edits.
 - 🧹 **Declarative Input Normalization**: Format and sanitize values (e.g., phone formatting, uppercasing) in real-time as users type.
 - 📊 **Patch Payload Diffing (`getChanges`)**: Extract and submit only modified fields to keep API requests lightweight.
 - 💾 **Zero-Config Draft Persistence**: Automatically backup and restore form states across page reloads.

@@ -23,7 +23,7 @@ export function DraftPersistenceExample() {
   const form = useForm({
     schema: draftSchema,
     defaultValues: { title: "", body: "", tags: "" },
-    savedFormFirst: true,
+    draftFirst: true,
     onSubmit: (_values, ctx) => {
       ctx.meta.set("submitted", true);
     },
@@ -43,8 +43,8 @@ export function DraftPersistenceExample() {
 
   return (
     <Form use={form}>
-      <div className="relative overflow-hidden bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md rounded-2xl p-6 shadow-xl dark:shadow-2xl transition-all duration-300 hover:border-teal-500/30 dark:hover:border-teal-500/30 flex flex-col justify-between h-[500px]">
-        <div className="absolute top-0 left-0 right-0 h-[2px] bg-linear-to-r from-teal-500 via-cyan-500 to-sky-500" />
+      <div className="relative overflow-hidden bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800/80 backdrop-blur-md rounded-2xl p-6 shadow-xl dark:shadow-2xl transition-all duration-300 hover:border-teal-500/30 dark:hover:border-teal-500/30 flex flex-col justify-between h-125">
+        <div className="absolute top-0 left-0 right-0 h-0.5 bg-linear-to-r from-teal-500 via-cyan-500 to-sky-500" />
 
         <div>
           <div className="flex items-center justify-between mb-4">
@@ -162,7 +162,10 @@ export function DraftPersistenceExample() {
                 name="tags"
                 label={
                   <>
-                    Tags <span className="text-slate-400 font-normal">(optional)</span>
+                    Tags{" "}
+                    <span className="text-slate-400 font-normal">
+                      (optional)
+                    </span>
                   </>
                 }
                 render={(props) => (

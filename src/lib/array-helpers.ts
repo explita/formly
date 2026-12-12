@@ -6,14 +6,13 @@ import {
 import { getDeepValue, setDeepValue, setValueByPath } from "./deep-path.js";
 import { nestFormValues } from "./utils.js";
 import { Path } from "../types/path.js";
-import { Compute, SetValues } from "../types/utils.js";
+import { Compute, ComputedField, SetValues } from "../types/utils.js";
 
 export function formArrayHelper<T = any>(
   props: ArrayHelperProps<T>,
 ): ArrayHelpers<T> {
   const {
     path,
-    formValues,
     setValues,
     compute,
     computed,
@@ -41,12 +40,13 @@ export function formArrayHelper<T = any>(
 
   let working = [...get()];
 
-  function set(arr: T[]) {
-    const newFlat = { ...formValues };
+  function writeArray(arr: T[]) {
+    const currentFormValues = props.formValues || {};
+    const newFlat: Record<string, any> = {};
 
-    Object.keys(formValues || {}).forEach((key) => {
-      if (key.startsWith(path)) {
-        delete newFlat[key as keyof T];
+    Object.keys(currentFormValues).forEach((key) => {
+      if (key !== path && !key.startsWith(`${path}.`)) {
+        newFlat[key] = (currentFormValues as Record<string, any>)[key];
       }
     });
 
@@ -56,12 +56,35 @@ export function formArrayHelper<T = any>(
     });
 
     // Convert flat keys → nested object (same pattern as removeArrayItem)
-    setValues(nestFormValues(newFlat), { overwrite: true });
+    const nested = nestFormValues(newFlat) as T;
+    if (!Array.isArray(getDeepValue(nested, path))) {
+      setDeepValue(nested, path, []);
+    }
+
+    setValues(nested, { overwrite: true });
+
+    // Make sure every index of the (possibly resized) array has its computed
+    // fields registered. `compute` is tolerant of existing registrations, so
+    // this is safe on every write.
+    generateComputedKeys(path, 0, arr, compute, computed);
+  }
+
+  function isPlainObject(value: unknown): value is Record<string, any> {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return false;
+    }
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
   }
 
   function flattenValue(value: any, prefix: string, target: any) {
-    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      for (const key of Object.keys(value)) {
+    if (isPlainObject(value)) {
+      const keys = Object.keys(value);
+      if (keys.length === 0) {
+        target[prefix] = value;
+        return;
+      }
+      for (const key of keys) {
         flattenValue(value[key], `${prefix}.${key}`, target);
       }
     } else {
@@ -69,23 +92,40 @@ export function formArrayHelper<T = any>(
     }
   }
 
+  function applyArraySet(next: T[] | ((prev: T[]) => T[])) {
+    const nextArray =
+      typeof next === "function"
+        ? (next as (prev: T[]) => T[])(structuredClone(get()))
+        : next;
+    writeArray(nextArray);
+    working = [...nextArray];
+    setKeys(nextArray.map(() => generateArrayKey()));
+    return api;
+  }
+
   function remove(index: number | number[]) {
     const currentKeys = [...getKeys()];
     if (Array.isArray(index)) {
       const sorted = [...index].sort((a, b) => b - a);
       sorted.forEach((i) => {
-        currentKeys.splice(i, 1);
+        if (i >= 0 && i < currentKeys.length) {
+          currentKeys.splice(i, 1);
+        }
       });
-    } else {
+    } else if (index >= 0 && index < currentKeys.length) {
       currentKeys.splice(index, 1);
     }
     setKeys(currentKeys);
-    removeArrayItem(formValues, setValues, path, index);
+    removeArrayItem(props.formValues, setValues, path, index);
+    working = [...get()];
+    return api;
   }
 
   function clear() {
     setKeys([]);
-    clearArray(formValues, setValues, path);
+    clearArray(props.formValues, setValues, path);
+    working = [];
+    return api;
   }
 
   const api: ArrayHelpers<T> = {
@@ -96,8 +136,21 @@ export function formArrayHelper<T = any>(
     get length() {
       return get().length;
     },
+    get isEmpty() {
+      return get().length === 0;
+    },
     get keys() {
       return getKeys();
+    },
+
+    count(fn) {
+      const arr = get();
+      if (!fn) return arr.length;
+      let total = 0;
+      for (let i = 0; i < arr.length; i++) {
+        if (fn(arr[i], i)) total++;
+      }
+      return total;
     },
 
     filter(fn) {
@@ -111,7 +164,7 @@ export function formArrayHelper<T = any>(
         return keep;
       });
       working = filtered;
-      set(filtered);
+      writeArray(filtered);
 
       const newKeys = keptIndexes.map((idx) => currentKeys[idx]);
       setKeys(newKeys);
@@ -120,25 +173,19 @@ export function formArrayHelper<T = any>(
     map(fn) {
       const mapped = get().map(fn);
       working = mapped;
-      set(mapped);
+      writeArray(mapped);
       return api;
     },
 
-    replaceAll: (value) => {
-      set(value);
-      working = [...value];
-
-      const newKeys = value.map(() => generateArrayKey());
-      setKeys(newKeys);
-      return api;
-    },
+    set: applyArraySet,
+    replaceAll: applyArraySet,
     push(items) {
       const newValues = Array.isArray(items) ? items : [items];
       const oldValues = get();
 
       const combined = [...oldValues, ...newValues];
       working = combined;
-      set(combined);
+      writeArray(combined);
 
       const currentKeys = [...getKeys()];
       newValues.forEach(() => {
@@ -146,17 +193,12 @@ export function formArrayHelper<T = any>(
       });
       setKeys(currentKeys);
 
-      const startIndex = oldValues.length;
-
-      //@ts-ignore
-      generateComputedKeys(path, startIndex, newValues, compute, computed);
-
       return api;
     },
     insert: (index, item) => {
       working = [...get()];
       working.splice(index, 0, item);
-      set(working);
+      writeArray(working);
 
       const currentKeys = [...getKeys()];
       currentKeys.splice(index, 0, generateArrayKey());
@@ -166,7 +208,7 @@ export function formArrayHelper<T = any>(
     prepend: (item) => {
       working = [...get()];
       working.unshift(item);
-      set(working);
+      writeArray(working);
 
       const currentKeys = [...getKeys()];
       currentKeys.unshift(generateArrayKey());
@@ -174,11 +216,16 @@ export function formArrayHelper<T = any>(
       return api;
     },
 
-    updateAt: (index, item) => {
+    updateAt: (index, itemOrUpdater) => {
       const oldValues = get();
+      if (index < 0 || index >= oldValues.length) return api;
+      const nextItem =
+        typeof itemOrUpdater === "function"
+          ? (itemOrUpdater as (prev: T) => T)(structuredClone(oldValues[index]))
+          : itemOrUpdater;
       working = [...oldValues];
-      working[index] = item;
-      set(working);
+      working[index] = nextItem;
+      writeArray(working);
 
       return api;
     },
@@ -186,7 +233,7 @@ export function formArrayHelper<T = any>(
     swap: (a, b) => {
       working = [...get()];
       [working[a], working[b]] = [working[b], working[a]];
-      set(working);
+      writeArray(working);
 
       const currentKeys = [...getKeys()];
       [currentKeys[a], currentKeys[b]] = [currentKeys[b], currentKeys[a]];
@@ -197,7 +244,7 @@ export function formArrayHelper<T = any>(
       working = [...get()];
       const [item] = working.splice(from, 1);
       working.splice(to, 0, item);
-      set(working);
+      writeArray(working);
 
       const currentKeys = [...getKeys()];
       const [key] = currentKeys.splice(from, 1);
@@ -227,7 +274,7 @@ export function formArrayHelper<T = any>(
         return keep;
       });
       working = filtered;
-      set(filtered);
+      writeArray(filtered);
 
       const newKeys = keptIndexes.map((idx) => currentKeys[idx]);
       setKeys(newKeys);
@@ -237,14 +284,14 @@ export function formArrayHelper<T = any>(
     replaceWhere(fn, newItem) {
       const arr = get().map((item) => (fn(item) ? newItem : item));
       working = arr;
-      set(arr);
+      writeArray(arr);
       return api;
     },
     merge(fn) {
       const oldValues = get();
       const newValues = fn(oldValues);
       working = newValues;
-      set(newValues);
+      writeArray(newValues);
 
       const currentKeys = [...getKeys()];
       while (currentKeys.length < newValues.length) {
@@ -254,11 +301,6 @@ export function formArrayHelper<T = any>(
         currentKeys.length = newValues.length;
       }
       setKeys(currentKeys);
-
-      const startIndex = oldValues.length;
-
-      //@ts-ignore
-      generateComputedKeys(path, startIndex, newValues, compute, computed);
 
       return api;
     },
@@ -273,7 +315,7 @@ export function formArrayHelper<T = any>(
       const sortedKeys = indexed.map((x) => x.key);
 
       working = sortedItems;
-      set(sortedItems);
+      writeArray(sortedItems);
       setKeys(sortedKeys);
       return api;
     },
@@ -290,13 +332,35 @@ export function formArrayHelper<T = any>(
         return keep;
       });
       working = filtered;
-      set(filtered);
+      writeArray(filtered);
 
       const newKeys = keptIndexes.map((idx) => currentKeys[idx]);
       setKeys(newKeys);
       return api;
     },
     clear,
+    toggle(item, match) {
+      const arr = get();
+      const idx = arr.findIndex((existing) =>
+        match
+          ? match(existing, item)
+          : existing === item ||
+            (Number.isNaN(existing) && Number.isNaN(item)),
+      );
+      if (idx !== -1) {
+        return api.remove(idx);
+      }
+      return api.push(item);
+    },
+    duplicate(index, atIndex) {
+      const arr = get();
+      if (index < 0 || index >= arr.length) return api;
+      const targetIndex =
+        atIndex === undefined
+          ? index + 1
+          : Math.max(0, Math.min(arr.length, atIndex));
+      return api.insert(targetIndex, structuredClone(arr[index]));
+    },
 
     toObject() {
       return get().reduce<Record<number, T>>((acc, item, idx) => {
@@ -307,6 +371,17 @@ export function formArrayHelper<T = any>(
 
     some: (fn) => get().some(fn),
     every: (fn) => get().every(fn),
+    at(index) {
+      const arr = get();
+      const normalized = Math.trunc(index);
+      const target = normalized < 0 ? arr.length + normalized : normalized;
+      return target >= 0 && target < arr.length ? arr[target] : undefined;
+    },
+    find: (fn) => get().find(fn),
+    has: (itemOrFn) =>
+      typeof itemOrFn === "function"
+        ? get().some(itemOrFn as (item: T, index: number) => boolean)
+        : get().includes(itemOrFn),
     findIndex: (fn) => get().findIndex(fn),
     isFirst: (index) => index === 0,
     isLast: (index) => index === get().length - 1,
@@ -317,35 +392,46 @@ export function formArrayHelper<T = any>(
   return api;
 }
 
+/**
+ * Parses a wildcard computed key such as `"items.*.total"` (or the legacy
+ * `"items*total"`) into its array path and computed field name.
+ */
+export function parseComputedArrayKey(
+  key: string,
+): { arrayPath: string; fieldName: string } | null {
+  const starIndex = key.indexOf("*");
+  if (starIndex === -1) return null;
+
+  const arrayPath = key.slice(0, starIndex).replace(/\.$/, "").trim();
+  const fieldName = key.slice(starIndex + 1).replace(/^\./, "").trim();
+
+  if (!arrayPath || !fieldName) return null;
+  return { arrayPath, fieldName };
+}
+
 function generateComputedKeys<T>(
   path: string,
   startIndex: number,
   newValues: T[],
   compute: Compute<T>,
-  computed?: Compute<T>,
+  computed?: Record<string, ComputedField<T>>,
 ) {
   if (!computed) return;
 
   for (const key in computed) {
-    if (key.startsWith(path + "*")) {
-      const fieldName = key.split("*")[1];
-      //@ts-ignore
-      const template = computed[key];
+    const parsed = parseComputedArrayKey(key);
+    if (!parsed || parsed.arrayPath !== path) continue;
 
-      // compute for each new item
-      newValues.forEach((_, i) => {
-        const index = startIndex + i;
-        const computedKey = `${path}.${index}.${fieldName}`;
-        const fieldDeps = extraxtArrayPrefixies(path, index, template.deps);
+    const template = computed[key];
 
-        compute(
-          computedKey,
-          // @ts-ignore
-          fieldDeps,
-          (vals) => template.fn(vals, index),
-        );
-      });
-    }
+    // compute for each new item
+    newValues.forEach((_, i) => {
+      const index = startIndex + i;
+      const computedKey = `${path}.${index}.${parsed.fieldName}`;
+      const fieldDeps = extraxtArrayPrefixies(path, index, template.deps);
+
+      compute(computedKey, fieldDeps, template.fn, index);
+    });
   }
 }
 
@@ -452,10 +538,12 @@ function clearArray<T>(formValues: T, setValues: SetValues<T>, path: string) {
 
 export function getArrayKeys(path: string, values: any) {
   const indexes = new Set<number>();
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const indexPattern = new RegExp(`^${escaped}\\.(\\d+)(?:\\.|$)`);
 
   for (const key of Object.keys(values)) {
     if (key.startsWith(path + ".")) {
-      const match = key.match(new RegExp(`^${path}\\.(\\d+)\\.`));
+      const match = key.match(indexPattern);
       if (match) indexes.add(Number(match[1]));
     }
   }
@@ -466,10 +554,13 @@ export function getArrayKeys(path: string, values: any) {
 export function extraxtArrayPrefixies(
   path: string,
   index: number,
-  deps?: string[],
+  deps?: any[],
 ) {
   return (
-    deps?.map((dep: string) => {
+    deps?.map((dep: any) => {
+      // External (non-string) dependencies are passed through untouched.
+      if (typeof dep !== "string") return dep;
+
       // If dep starts with the same array path, replace its first numeric index
       const arrayPrefix = path + ".";
       if (dep.startsWith(arrayPrefix)) {

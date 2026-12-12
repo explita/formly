@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- **Async `preload` defaults**: `useForm({ preload: { fn, deps, enabled, onSuccess, onError } })` loads initial values from an async source and merges them over `defaultValues` once they resolve. Progress and controls are exposed as `form.preload` (`isLoading`, `isError`, `error`, `reload()`), `form.busy` now includes preloading, and `onReady` fires after the first preload settles.
+- **Path-scoped `normalize` maps**: normalizers are matched by exact path first, then by wildcard (`"items.*.price"`), run on every value write (`setValue`, `setValues`, `reset`), and may return a different type than the field value (e.g. `Number`) with the result reflected in the inferred `values`/`onSubmit`/`onReady` types.
+- **Array-aware computed fields**: computed keys can target array items (`"items.*.total"`, `"items.0.total"`), `fn` receives the item index as its second argument, return values may be objects or arrays, async `fn`s discard stale results via run tokens, and registrations are created/reconciled automatically as items are pushed or removed. Cycles — including transitive ones — are rejected.
+- **`createDefaultValues(schema, overrides?)`** export: derives defaults from a Zod object (honouring `.default()`/`.prefault()` and unwrapping `optional`/`nullable`/`nonoptional`/`readonly`/`catch`/`pipe`/`lazy` with cycle protection) then deep-merges overrides. Ships with the `DeepPartial<T>` type.
+- **Raw-input typing (`TInput`)**: `useForm`, `<Form>`, `useField`, `FieldHelpers`, `HandlerContext`, `SetValues`, `useFormContext`, `useFormById`, and `FormSpy` accept a separate raw-input type, so fields using `transform` or `z.coerce` type their entered and committed values independently.
+- **`FormSpy` overhaul**: multi-path `watch` with const-tuple inference, a keyed selection object (`{ [path]: value }`), the live `form` instance passed to `render`, and a `createFormSpy<Values>()` factory for pre-typed spies.
+- **Chainable array helpers**: `count`, `isEmpty`, `set`, `updateAt`, `toggle`, `duplicate`, `at`, `find`, and `has`; `remove` now accepts multiple indices, and `replaceAll` is deprecated in favour of `set`.
+- **Wildcard path types**: `Path<T>` accepts `items.*` (including nested wildcards) and unwraps nullable/optional values so their sub-paths stay typed instead of collapsing to `never`.
+
+### Changed
+
+- **BREAKING — `savedFormFirst` is now `draftFirst`, defaulting to `false`**: explicit `defaultValues` win over a stored draft unless `draftFirst: true` is set. The previous default was draft-first.
+- **BREAKING — draft payloads contain only dirty values**: drafts persisted via `persistKey` now store the diff against the initial values (arrays are stored whole when any element is dirty) and never include computed fields, so restoring no longer resurrects untouched defaults or stale derived values.
+- **BREAKING — `<Form>` type parameters**: `Form<TSchema, DefaultValues, TComputed, TAsyncValidation, TSteps>` is now `Form<Values, RawInput>`, so existing explicit type arguments no longer compile. `FormContextValue` was removed since `useFormContext()` already returns `FormInstance`.
+- **BREAKING — `useFormContext()`** no longer accepts the `{ schema }` prop or runs its `setSchema` effect. Call `form.setSchema()` directly instead.
+- **`useForm` generic defaults**: `DefaultValues` defaults to `unknown` rather than `Record<string, any>`, keeping `defaultValues` inference precise instead of widening the whole form to `any`.
+- **Computed values survive overwrites**: `setValues(…, { overwrite: true })` preserves computed fields (and reconciles array-indexed ones) instead of resetting them to empty placeholders. Derived values are no longer marked dirty or persisted to drafts, so editing a dependency never flags computed keys as user edits.
+- **`compute()` hardening**: registrations now reject transitive dependency cycles (`a → b → a`) instead of only direct self-references, re-subscribe when the dependency list changes, let an indexed call inherit its matching `items.*.field` template, and resolve the freshest config `fn` at run time so inline closures stay current.
+
+### Fixed
+
+- **Falsy values in subscriptions**: path notifications now forward the stored value with `?? ""` instead of `|| ""`, so `0` and `false` no longer reach subscribers (and computed dependencies) as an empty string.
+- **`useField().handleChange`** reports the committed form value and dirty state after normalizers/computed updates instead of the raw event value.
+- **Stale nested computed keys**: object/array computed values that change shape no longer leave orphaned keys behind in form values or drafts.
+- **Array item removal** drops the removed rows' wildcard computed registrations and ghost values.
+- **`<Form>` className** no longer renders a trailing space when no `className` is supplied.
+
 ## [0.3.4] - 2026-10-02
 
 ### Added

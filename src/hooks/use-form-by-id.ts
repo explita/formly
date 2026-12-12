@@ -2,16 +2,22 @@ import { useEffect, useMemo, useState } from "react";
 import { registry } from "../lib/form-registry.js";
 import { FormInstance as BaseInstance } from "../types/utils.js";
 
-type FormInstance<T> = Omit<BaseInstance<T>, "isDirty" | "Field"> & {
+type FormInstance<T, TInput = T> = Omit<
+  BaseInstance<T, any, any, undefined, TInput>,
+  "isDirty" | "Field"
+> & {
   isDirty: boolean;
 };
 
-export function useFormById<T extends Record<string, any>>(
+export function useFormById<T extends Record<string, any>, TInput = T>(
   id: string,
   field?: string,
-): FormInstance<T> {
+): FormInstance<T, TInput> {
   const [, setTick] = useState(0);
-  const form = useMemo(() => registry.get(id) as BaseInstance<T>, [id]);
+  const form = useMemo(
+    () => registry.get(id) as BaseInstance<T, any, any, undefined, TInput>,
+    [id],
+  );
 
   useEffect(() => {
     // trigger initial render so values are pulled into React
