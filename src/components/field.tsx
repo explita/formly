@@ -1,4 +1,4 @@
-import React, { createContext, JSX, use } from "react";
+import React, { createContext, CSSProperties, JSX, use } from "react";
 import { FieldError, Label } from "./index.js";
 import { useField } from "../hooks/use-field.js";
 import type { FieldContextType, FieldProps } from "../types/utils.js";
@@ -6,6 +6,13 @@ import type { Path } from "../types/path.js";
 import { Description } from "./description.js";
 
 const FieldContext = createContext<FieldContextType | null>(null);
+
+const innerStyle: CSSProperties = {
+  flex: 1,
+  minHeight: 0,
+  display: "flex",
+  flexDirection: "column",
+};
 
 export function useFieldContext(): FieldContextType {
   const fieldContext = use(FieldContext);
@@ -79,7 +86,7 @@ export function Field<T extends Record<string, any>, P extends Path<T>>({
   if (isBoolean) {
     return (
       <FieldContext value={fieldContextValue}>
-        <div>
+        <div style={innerStyle}>
           {renderFn(
             {
               ...bind,
@@ -106,7 +113,7 @@ export function Field<T extends Record<string, any>, P extends Path<T>>({
           className={className}
         >
           <Label />
-          <div>
+          <div style={innerStyle}>
             {renderFn(
               {
                 ...bind,
@@ -134,7 +141,7 @@ export function Field<T extends Record<string, any>, P extends Path<T>>({
         className={className}
       >
         <Label />
-        <div>
+        <div style={innerStyle}>
           {renderFn(
             {
               ...bind,

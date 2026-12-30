@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+
+- **`<Field />` flex layout**: Set `flex: 1`, `minHeight: 0`, `display: "flex"`, and `flexDirection: "column"` on the inner control wrapper so full-height controls (such as embedded rich-text editors) fill `<Field />` cleanly.
+- **Schema clearing in `useForm`**: Reset `currentSchema.current` to `undefined` when the `schema` prop is removed.
+- **Nested path matching in `useForm`**: Match watched fields and field subscribers bidirectionally (`name === w || name.startsWith(w + ".") || w.startsWith(name + ".")`) so parent and child updates stay in sync.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

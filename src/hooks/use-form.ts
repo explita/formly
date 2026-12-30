@@ -518,6 +518,8 @@ export function useForm<
         resetErrors();
         currentSchema.current = schema;
       }
+    } else {
+      currentSchema.current = undefined;
     }
   }, [schema]);
 
@@ -681,7 +683,11 @@ export function useForm<
         notifySubscribers(name as any);
 
         // Update state if field is watched or we are in controlled mode (triggers re-render)
-        if (watchedFieldsRef.current.has(name)) {
+        const isWatched = Array.from(watchedFieldsRef.current).some(
+          (w) =>
+            name === w || name.startsWith(`${w}.`) || w.startsWith(`${name}.`),
+        );
+        if (isWatched) {
           // || mode === "controlled"
           if (!isComputed) writeDraftDebounced("immediate");
           triggerRerender();
@@ -1028,7 +1034,10 @@ export function useForm<
         fieldSubscribersRef.current,
       )) {
         const shouldNotify = fields.some(
-          (path) => path === subPath || path.startsWith(`${subPath}.`),
+          (path) =>
+            path === subPath ||
+            path.startsWith(`${subPath}.`) ||
+            subPath.startsWith(`${path}.`),
         );
         if (shouldNotify) {
           const value = getValue(subPath as Path<TDefault>) ?? "";
